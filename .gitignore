@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Локальные секретные окружения
+.env
+
+# Датасет: воспроизводится генератором (см. README), не коммитим
+data/*.json
+data/*.jsonl
+
+# Системное/временное
+.DS_Store
+*.log
