@@ -14,8 +14,6 @@ type Config struct {
 	DatabaseURL string
 	// Port the HTTP API listens on.
 	Port int
-	// RedisURL is optional; empty disables aggregate caching.
-	RedisURL string
 	// LogLevel: debug, info, warn, error.
 	LogLevel string
 }
@@ -23,9 +21,8 @@ type Config struct {
 // Load reads configuration from the environment.
 func Load() (Config, error) {
 	cfg := Config{
-		DatabaseURL: envOr("DATABASE_URL", "postgresql://datahub:***@127.0.0.1:5432/datahub"),
+		DatabaseURL: envOr("DATABASE_URL", "postgresql://datahub:datahub@127.0.0.1:5432/datahub"),
 		Port:        8000,
-		RedisURL:    os.Getenv("REDIS_URL"),
 		LogLevel:    envOr("LOG_LEVEL", "info"),
 	}
 	if v := os.Getenv("PORT"); v != "" {

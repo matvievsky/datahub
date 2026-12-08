@@ -1,6 +1,7 @@
-# DataHub dev stack: PostgreSQL 18 + pgvector, optional Redis, one-shot
-# migration runner and the datahub service itself.
-#   make up        -> full stack (db, redis, db-migrate, datahub)
+# DataHub dev stack: PostgreSQL 18 + pgvector, one-shot migration runner and
+# the datahub service itself.
+#   make up        -> full stack (db, db-migrate, datahub)
+#   make up-test   -> adds the "test" profile (datahub_test DB on 127.0.0.1:8001)
 #   make import    -> dataset import (host binary, same DSN)
 name: polygon
 
@@ -10,6 +11,8 @@ services:
     environment:
       POSTGRES_DB: datahub
       POSTGRES_USER: datahub
+      # MUST match the password in the DATABASE_URL DSNs below (and the
+      # Makefile / config.go defaults).
       POSTGRES_PASSWORD: "datahub"
     ports:
       - "127.0.0.1:5432:5432"
@@ -21,18 +24,12 @@ services:
       timeout: 3s
       retries: 15
 
-  # optional: aggregate stats cache (the service works without it)
-  redis:
-    image: redis:7
-    ports:
-      - "127.0.0.1:6379:6379"
-
   # one-shot: applies embedded migrations (iofs) from an empty database
   db-migrate:
     build: .
     command: ["migrate"]
     environment:
-      DATABASE_URL: postgresql://datahub:***@db:5432/datahub
+      DATABASE_URL: postgresql://datahub:datahub@db:5432/datahub
     depends_on:
       db:
         condition: service_healthy
@@ -41,8 +38,7 @@ services:
     build: .
     command: ["serve"]
     environment:
-      DATABASE_URL: postgresql://datahub:***@db:5432/datahub
-      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql://datahub:datahub@db:5432/datahub
       PORT: "8000"
     ports:
       - "127.0.0.1:8000:8000"
@@ -50,6 +46,53 @@ services:
       db:
         condition: service_healthy
       db-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+
+  # ---------------------------------------------------------------------------
+  # "test" profile (make up-test): isolated test DB datahub_test, API on 8001.
+  # Disabled by default; default services above come up without this profile.
+  # ---------------------------------------------------------------------------
+  test-db-init:
+    image: pgvector/pgvector:pg18
+    command: 'psql -h db -U datahub -d postgres -c "CREATE DATABASE datahub_test" || true'
+    environment:
+      PGPASSWORD: "datahub"
+    profiles: ["test"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db-migrate-test:
+    build: .
+    command: ["migrate"]
+    environment:
+      DATABASE_URL: postgresql://datahub:datahub@db:5432/datahub_test
+    profiles: ["test"]
+    depends_on:
+      db:
+        condition: service_healthy
+      test-db-init:
+        condition: service_completed_successfully
+
+  datahub-test:
+    build: .
+    command: ["serve"]
+    environment:
+      DATABASE_URL: postgresql://datahub:datahub@db:5432/datahub_test
+      PORT: "8000"
+    ports:
+      - "127.0.0.1:8001:8000"
+    profiles: ["test"]
+    depends_on:
+      db:
+        condition: service_healthy
+      db-migrate-test:
         condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8000/health"]

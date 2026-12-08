@@ -1,12 +1,12 @@
 # DataHub — план реализации (тестовое задание)
 
-Срок: 7 календарных дней. Репо: отдельное GitHub (public), стек: Go 1.27 + chi (v5) + pgx (v5), PostgreSQL 18 + pgvector, golang-migrate (embedded SQL), Docker Compose. Python (pytest) остаётся ТОЛЬКО для открытых black-box тестов (tests/) и генератора данных.
+Срок: 7 календарных дней. Репо: отдельный GitHub (public), стек: Go 1.27 + chi (v5) + pgx (v5), PostgreSQL 18 + pgvector, golang-migrate (embedded SQL), Docker Compose. Python (pytest) остаётся ТОЛЬКО для открытых black-box тестов (tests/) и генератора данных. Redis — НЕ используется (решение owner, 2026-12-08: в задании опционален, при масштабе ≤100k строк выигрыша нет; статистика — чистые SQL-агрегаты).
 
-Решение по стеку (owner, 2026-12-08): API-сервис пишется на Go (chi v5 + pgx v5), НЕ Python/FastAPI; DDD/clean-architecture layout: `cmd/datahub` (cobra-сабкоманды: serve, migrate, migrate-version, import, bench) + `internal/{config, domain, application, adapter/postgres, adapter/http, migrations}`; миграции — golang-migrate с embedded SQL в `internal/migrations` (0001_init); PostgreSQL 18 + pgvector через docker-compose: `db` + `redis` (опционально) + `db-migrate` (one-shot) + `datahub` (порт 8000); все команды запуска/тестов — в Makefile (up/down/build/migrate/serve/run/import/test/test-api/bench).
+Решение по стеку (owner, 2026-12-08): API-сервис пишется на Go (chi v5 + pgx v5), НЕ Python/FastAPI; DDD/clean-architecture layout: `cmd/datahub` (cobra-сабкоманды: serve, migrate, migrate-version, import, bench) + `internal/{config, domain, application, adapter/postgres, adapter/http, migrations}`; миграции — golang-migrate с embedded SQL в `internal/migrations` (0001_init); PostgreSQL 18 + pgvector через docker-compose: `db` + `db-migrate` (one-shot) + `datahub` (порт 8000); профиль `test` (выключен по умолчанию): `datahub_test` БД (init-сервис) + `db-migrate-test` + `datahub-test` (127.0.0.1:8001, без кэша) — для открытых тестов; все команды запуска/тестов — в Makefile (up/up-test/down/build/migrate/serve/run/data/import/test/test-api/bench).
 
 ## Фаза 0 — Репо и скелет
 - [ ] Отдельный GitHub-репо (public), `.gitignore`: без секретов, `.env`, venv, дампов, временных файлов
-- [ ] `docker-compose.yml`: `pgvector/pgvector:pg18` (`db`) + `redis` (опционально) + `db-migrate` (one-shot, golang-migrate) + `datahub` (порт 8000); отдельная тестовая БД
+- [ ] `docker-compose.yml`: `pgvector/pgvector:pg18` (`db`) + `db-migrate` (one-shot, golang-migrate) + `datahub` (порт 8000); профиль `test`: init `datahub_test` + `db-migrate-test` + `datahub-test` (127.0.0.1:8001); Redis отсутствует (решение 2026-12-08)
 - [ ] go.mod: chi v5, pgx v5, golang-migrate, cobra; Makefile: up/down/build/migrate/serve/run/import/test/test-api/bench; Python-венв только requirements-test.txt (pytest, requests, httpx) для открытых тестов
 - [ ] Skeleton `cmd/datahub` (cobra: serve, migrate, migrate-version, import, bench) + `internal/{config, domain, application, adapter/postgres, adapter/http, migrations}`: `GET /health` (chi), запуск через compose
 - [ ] Открытые `pytest -m data -q` — зелёные
@@ -41,7 +41,7 @@
 - [ ] `POST /versions/{id}:publish` (200, `status: published`, идемпотентно)
 - [ ] `POST /records/{id}/annotations` (201; confidence [0,1]; в published → 409/423)
 - [ ] `GET /versions/{id}/records?split=&limit=&cursor=` — keyset-пагинация `(created_at DESC, id DESC)`, `items` + `next_cursor` (base64-тап), без дублей и пропусков
-- [ ] `GET /datasets/{id}/stats` — versions: `records_by_split`, `annotated_records`, `annotation_coverage` (SQL-агрегаты; опц. Redis-кэш с инвалидацией при записи/publish)
+- [ ] `GET /datasets/{id}/stats` — versions: `records_by_split`, `annotated_records`, `annotation_coverage` (чистые SQL-агрегаты; Redis — не используется по решению 2026-12-08)
 - [ ] `GET /versions/{id}/sample?split=&n=&strategy=&seed=` — random + stratified по канонической метке (`annotator_a`); квоты — largest-remainder, при равенстве остатка — по имени метки; записи без разметки исключаются (задокументировать)
 - [ ] `POST /search/similar` — cosine similarity, фильтры version+split до ранжирования, `top_k`, сортировка по убыванию
 - [ ] `GET /versions/{id}/export?format=jsonl&split=` — `application/x-ndjson`, NDJSON-стриминг по server-side страницам (весь датасет в память не грузится), порядок воспроизводим

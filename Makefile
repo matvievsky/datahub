@@ -2,19 +2,22 @@
 # Default DSN points at the local docker-compose dev DB (trust auth, 127.0.0.1).
 
 COMPOSE      ?= docker compose
-DATABASE_URL ?= postgresql://datahub:***@127.0.0.1:5432/datahub
+DATABASE_URL ?= postgresql://datahub:datahub@127.0.0.1:5432/datahub
 DATA         ?= ./data
 BASE_URL     ?= http://127.0.0.1:8000
 
 export DATABASE_URL
 
-.PHONY: up down restart logs build build-local migrate migrate-down migrate-version \
-        serve run import test test-api bench tidy fmt vet clean
+.PHONY: up up-test down restart logs build build-local migrate migrate-down migrate-version \
+        serve run import test test-api bench tidy fmt vet clean data
 
 ## Infrastructure -----------------------------------------------------------
 
-up:               ## Build and start the full stack (db, redis, migrate, datahub)
+up:               ## Build and start the full stack (db, migrate, datahub)
 	$(COMPOSE) up --build -d
+
+up-test:          ## Build and start the stack plus the "test" profile (test DB on :8001)
+	$(COMPOSE) --profile test up --build -d
 
 down:             ## Stop the stack (keeps the DB volume)
 	$(COMPOSE) down
@@ -57,13 +60,16 @@ import:           ## Import the dataset from $(DATA) (Phase 2)
 	$(MAKE) build-local
 	./bin/datahub import --data $(DATA)
 
+data:             ## Generate the dev dataset into $(DATA)
+	python3 generate_datahub_dataset.py --out $(DATA) --records 50000 --embeddings 10000 --seed 42
+
 ## Quality --------------------------------------------------------------------
 
 test:             ## Go unit + integration tests
 	go test ./...
 
-test-api:         ## Public black-box API tests (needs: make up && make import)
-	DATAHUB_BASE_URL=$(BASE_URL) pytest -m api -q
+test-api:         ## Public black-box API tests (needs: make up-test)
+	DATAHUB_BASE_URL=http://127.0.0.1:8001 pytest -m api -q
 
 bench:            ## Performance benchmarks (Phase 5)
 	$(MAKE) build-local
