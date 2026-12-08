@@ -1,12 +1,14 @@
 # DataHub — план реализации (тестовое задание)
 
-Срок: 7 календарных дней. Репо: отдельное GitHub (public), стек: Python 3.11+, PostgreSQL 16 + pgvector, SQLAlchemy 2 / psycopg 3, Alembic, FastAPI, Docker Compose, pytest.
+Срок: 7 календарных дней. Репо: отдельное GitHub (public), стек: Go 1.27 + chi (v5) + pgx (v5), PostgreSQL 18 + pgvector, golang-migrate (embedded SQL), Docker Compose. Python (pytest) остаётся ТОЛЬКО для открытых black-box тестов (tests/) и генератора данных.
+
+Решение по стеку (owner, 2026-12-08): API-сервис пишется на Go (chi v5 + pgx v5), НЕ Python/FastAPI; DDD/clean-architecture layout: `cmd/datahub` (cobra-сабкоманды: serve, migrate, migrate-version, import, bench) + `internal/{config, domain, application, adapter/postgres, adapter/http, migrations}`; миграции — golang-migrate с embedded SQL в `internal/migrations` (0001_init); PostgreSQL 18 + pgvector через docker-compose: `db` + `redis` (опционально) + `db-migrate` (one-shot) + `datahub` (порт 8000); все команды запуска/тестов — в Makefile (up/down/build/migrate/serve/run/import/test/test-api/bench).
 
 ## Фаза 0 — Репо и скелет
 - [ ] Отдельный GitHub-репо (public), `.gitignore`: без секретов, `.env`, venv, дампов, временных файлов
-- [ ] `docker-compose.yml`: `pgvector/pgvector:pg16` + опционально redis; отдельная тестовая БД
-- [ ] venv + requirements (fastapi, uvicorn, sqlalchemy 2, psycopg[binary], alembic, pydantic v2, pytest, requests, httpx, pgvector)
-- [ ] Skeleton FastAPI: `GET /health`, запуск через compose
+- [ ] `docker-compose.yml`: `pgvector/pgvector:pg18` (`db`) + `redis` (опционально) + `db-migrate` (one-shot, golang-migrate) + `datahub` (порт 8000); отдельная тестовая БД
+- [ ] go.mod: chi v5, pgx v5, golang-migrate, cobra; Makefile: up/down/build/migrate/serve/run/import/test/test-api/bench; Python-венв только requirements-test.txt (pytest, requests, httpx) для открытых тестов
+- [ ] Skeleton `cmd/datahub` (cobra: serve, migrate, migrate-version, import, bench) + `internal/{config, domain, application, adapter/postgres, adapter/http, migrations}`: `GET /health` (chi), запуск через compose
 - [ ] Открытые `pytest -m data -q` — зелёные
 
 ## Фаза 1 — Модель данных и миграции (с чистой БД)
@@ -17,9 +19,9 @@
 - [ ] Индексы: `(version_id, split, created_at DESC, id DESC)` — курсорная пагинация; HNSW `vector_cosine_ops`; `group_key`
 - [ ] Инвариант group→split: таблица `groups(dataset_id, group_key, split)` c `UNIQUE(dataset_id, group_key)` — DB-level enforcement, race-safe
 - [ ] Trigger: запрет INSERT/UPDATE/DELETE по записям/аннотациям/эмбеддингам опубликованной версии (409/423)
-- [ ] Alembic: одна миграционная цепочка с чистой БД (включая `CREATE EXTENSION vector`)
+- [x] golang-migrate: одна миграционная цепочка с чистой БД — embedded SQL в `internal/migrations` (0001_init, включая `CREATE EXTENSION vector`). Статус: Go migrations ported from verified Alembic DDL; round-trip verification pending this run
 
-## Фаза 2 — Домен + CLI-импортёр (ядро)
+## Фаза 2 — Домен + CLI-импортёр (ядро; Go: доменные сервисы `internal/domain` + `internal/application`, CLI `cmd/datahub import`)
 - [ ] Канонический `content_hash`: JSON `{group_key, split, payload}`, UTF-8, `ensure_ascii=False`, сортировка ключей, разделители `,,`:` без пробелов, `allow_nan=False`
 - [ ] `bulk_upsert` (общий сервис API и CLI):
   - new → insert; key+hash совпадает → noop (skipped); key+hash различаются → conflict
@@ -33,7 +35,7 @@
 - [ ] CLI-импортёр: JSONL чанками, идемпотентный повторный запуск; records → (version_key, external_key)→record_id → annotations, embeddings; publish v1, v2 остаётся draft
 - [ ] `DATA_QUALITY.md`: sha256 по manifest, счётчики (записи/аннотации/векторы), group→split, конфликтующие канонические метки, покрываемость эмбеддингами
 
-## Фаза 3 — API (контракт README)
+## Фаза 3 — API (контракт README; Go + chi v5, `internal/adapter/http`)
 - [ ] `POST /datasets`, `POST /datasets/{id}/versions` (201)
 - [ ] `POST /versions/{id}/records:bulk` (200: inserted/skipped/conflicts; 409 conflict), `POST /versions/{id}/embeddings:bulk` (200)
 - [ ] `POST /versions/{id}:publish` (200, `status: published`, идемпотентно)
@@ -42,7 +44,7 @@
 - [ ] `GET /datasets/{id}/stats` — versions: `records_by_split`, `annotated_records`, `annotation_coverage` (SQL-агрегаты; опц. Redis-кэш с инвалидацией при записи/publish)
 - [ ] `GET /versions/{id}/sample?split=&n=&strategy=&seed=` — random + stratified по канонической метке (`annotator_a`); квоты — largest-remainder, при равенстве остатка — по имени метки; записи без разметки исключаются (задокументировать)
 - [ ] `POST /search/similar` — cosine similarity, фильтры version+split до ранжирования, `top_k`, сортировка по убыванию
-- [ ] `GET /versions/{id}/export?format=jsonl&split=` — `application/x-ndjson`, StreamingResponse по server-side страницам (весь датасет в память не грузится), порядок воспроизводим
+- [ ] `GET /versions/{id}/export?format=jsonl&split=` — `application/x-ndjson`, NDJSON-стриминг по server-side страницам (весь датасет в память не грузится), порядок воспроизводим
 
 ## Фаза 4 — queries.sql + ML-утилиты
 - [ ] `queries.sql`: (1) записи по версиям/split + доля размеченных; (2) распределение классов (canonical label annotator_a) + конфликтующие; (3) diff v1/v2 по external_key (новые/исчезнувшие/изменённые по content_hash); (4) курсорная пагинация; (5) Top-K cosine с фильтрами (точный vs ANN)

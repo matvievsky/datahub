@@ -16,3 +16,6 @@ data/*.jsonl
 # Системное/временное
 .DS_Store
 *.log
+
+# Go build output
+bin/

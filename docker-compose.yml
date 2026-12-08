@@ -1,3 +1,9 @@
+# DataHub dev stack: PostgreSQL 18 + pgvector, optional Redis, one-shot
+# migration runner and the datahub service itself.
+#   make up        -> full stack (db, redis, db-migrate, datahub)
+#   make import    -> dataset import (host binary, same DSN)
+name: polygon
+
 services:
   db:
     image: pgvector/pgvector:pg18
@@ -15,11 +21,42 @@ services:
       timeout: 3s
       retries: 15
 
-  # опционально: кэш агрегированной статистики (не обязателен для работы)
+  # optional: aggregate stats cache (the service works without it)
   redis:
     image: redis:7
     ports:
       - "127.0.0.1:6379:6379"
+
+  # one-shot: applies embedded migrations (iofs) from an empty database
+  db-migrate:
+    build: .
+    command: ["migrate"]
+    environment:
+      DATABASE_URL: postgresql://datahub:***@db:5432/datahub
+    depends_on:
+      db:
+        condition: service_healthy
+
+  datahub:
+    build: .
+    command: ["serve"]
+    environment:
+      DATABASE_URL: postgresql://datahub:***@db:5432/datahub
+      REDIS_URL: redis://redis:6379/0
+      PORT: "8000"
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
 
 volumes:
   dbdata:
