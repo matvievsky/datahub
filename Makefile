@@ -9,7 +9,7 @@ BASE_URL     ?= http://127.0.0.1:8000
 export DATABASE_URL
 
 .PHONY: up up-test down restart logs build build-local migrate migrate-down migrate-version \
-        serve run import test test-api test-int test-int-drop bench bench-setup bench-drop tidy fmt vet clean data
+        serve run import test test-api test-all test-int test-int-drop bench bench-setup bench-drop tidy fmt vet spec spec-check clean data
 
 ## Infrastructure -----------------------------------------------------------
 
@@ -71,6 +71,9 @@ test:             ## Go unit + integration tests
 test-api:         ## Public black-box API tests (needs: make up-test)
 	DATAHUB_BASE_URL=http://127.0.0.1:8001 .venv/bin/pytest -m api -q
 
+test-all:         ## Full public suite (data + api) against the test profile on :8001
+	DATAHUB_BASE_URL=http://127.0.0.1:8001 .venv/bin/pytest -q
+
 IT_DB              ?= datahub_it
 # Integration-test DSNs are derived from DATABASE_URL (database name swapped);
 # credentials are never hardcoded here.
@@ -103,6 +106,23 @@ bench:            ## Performance benchmarks (Phase 5) against $(BENCH_DB) — se
 
 bench-drop:       ## Drop the throwaway bench DB $(BENCH_DB)
 	$(COMPOSE) exec -T db psql -U datahub -d postgres -c 'DROP DATABASE IF EXISTS $(BENCH_DB)'
+
+## OpenAPI --------------------------------------------------------------------
+
+# The generator runs from source via `go run ...@latest`: the brew binary is
+# built with an older Go and skips this module's packages. Requires Go >=1.27
+# (the go directive in go.mod). If the module is unreachable over the network,
+# build it locally and replace `go run ...@latest` in both targets below:
+#   git clone --depth 1 https://github.com/ehabterra/apispec.git /tmp/apispec-src
+#   cd /tmp/apispec-src && go build -o /tmp/apispec ./cmd/apispec
+spec:               ## Regenerate openapi/openapi.yaml from Go code (apispec)
+	go run github.com/ehabterra/apispec/cmd/apispec@latest -d . --config openapi/apispec.yaml -o openapi/openapi.yaml --strict
+
+spec-check:         ## Regenerate to a temp file and diff; non-zero exit on drift
+	@set -e; dir=$$(mktemp -d); \
+	trap 'rm -rf "$$dir"' EXIT; \
+	go run github.com/ehabterra/apispec/cmd/apispec@latest -d . --config openapi/apispec.yaml -o "$$dir/openapi.yaml" --strict; \
+	if ! diff -u openapi/openapi.yaml "$$dir/openapi.yaml"; then echo "openapi/openapi.yaml drifted from code — run: make spec"; exit 1; fi
 
 ## Housekeeping -----------------------------------------------------------------
 

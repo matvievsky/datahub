@@ -62,6 +62,10 @@ func (s *Server) Router() http.Handler {
 	r.Post("/records/{recordID}/annotations", s.handleCreateAnnotation)
 	r.Post("/search/similar", s.handleSearchSimilar)
 
+	// OpenAPI-контракт и интерактивная документация (аддитивно, вне контракта ТЗ).
+	r.Get("/openapi.yaml", s.handleOpenAPISpec)
+	r.Get("/docs", s.handleDocs)
+
 	return r
 }
 

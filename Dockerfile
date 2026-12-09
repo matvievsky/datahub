@@ -10,6 +10,7 @@ RUN go mod download
 
 COPY cmd/ cmd/
 COPY internal/ internal/
+COPY openapi/ openapi/
 RUN go build -trimpath -ldflags="-s -w" -o /out/datahub ./cmd/datahub
 
 FROM alpine:3.21

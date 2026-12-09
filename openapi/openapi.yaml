@@ -1,0 +1,841 @@
+openapi: 3.1.1
+info:
+  title: DataHub API
+  description: |-
+    Backend для ML-датасетов: датасеты и версии, пакетная загрузка записей и эмбеддингов, аннотации, публикация, контрольные хэши, random/stratified выборки, экспорт NDJSON и векторный поиск Top-K cosine.
+    Спека генерится из Go-кода анализатором apispec (`make spec`); источник правды — internal/adapter/http, контракт — README.md «Контракт API для автоматических проверок». Ошибки идут конвертом {"error": {code, message, details}}; статусы, вычисляемые в рантайме (mapError в respond.go), документированы как `default` с телом errorBody.
+  version: 0.1.0
+servers:
+  - url: http://127.0.0.1:8000
+    description: Локальный запуск (docker compose, make up / make run)
+paths:
+  /datasets:
+    post:
+      summary: 'handleCreateDataset — POST /datasets: создать датасет (201, поле id).'
+      operationId: postDatasets
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dataset_key:
+                  type: string
+                description:
+                  type: string
+                name:
+                  type: string
+                task_type:
+                  type: string
+        required: true
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  created_at:
+                    type: string
+                    format: date-time
+                  dataset_key:
+                    type: string
+                  description:
+                    type: string
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  task_type:
+                    type: string
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+        "422":
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+  /datasets/{datasetID}/stats:
+    get:
+      summary: 'handleDatasetStats — GET /datasets/{id}/stats: агрегированная статистика по версиям (records_by_split, annotated_records, annotation_coverage).'
+      operationId: getDatasetsByDatasetIDStats
+      parameters:
+        - name: datasetID
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dataset_id:
+                    type: string
+                  versions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/statsVersion'
+        default:
+          description: Status code could not be determined
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+  /datasets/{datasetID}/versions:
+    get:
+      summary: 'handleListVersions — GET /datasets/{id}/versions?status=: список версий датасета с необязательным фильтром по статусу.'
+      operationId: getDatasetsByDatasetIDVersions
+      parameters:
+        - name: datasetID
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dataset_id:
+                    type: string
+                  versions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/versionItem'
+        "422":
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+    post:
+      summary: 'handleCreateVersion — POST /datasets/{id}/versions: создать draft-версию (201).'
+      operationId: postDatasetsByDatasetIDVersions
+      parameters:
+        - name: datasetID
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                author:
+                  type: string
+                version_key:
+                  type: string
+                version_number:
+                  type: integer
+        required: true
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  author:
+                    type: string
+                  dataset_id:
+                    type: string
+                  id:
+                    type: string
+                  status:
+                    type: string
+                  version_key:
+                    type: string
+                  version_number:
+                    type: integer
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+        "422":
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+  /docs:
+    get:
+      summary: handleDocs отдаёт HTML-страницу интерактивной документации (Scalar).
+      operationId: getDocs
+      responses:
+        "200":
+          description: OK
+          content:
+            text/html; charset=utf-8:
+              schema:
+                type: string
+                format: binary
+  /health:
+    get:
+      operationId: getHealth
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  db:
+                    type: boolean
+                  status:
+                    type: string
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  db:
+                    type: boolean
+                  status:
+                    type: string
+  /openapi.yaml:
+    get:
+      summary: handleOpenAPISpec отдаёт сгенерированную OpenAPI-спеку (openapi/openapi.yaml, go:embed).
+      description: Контент-тип — application/yaml.
+      operationId: getOpenapiYaml
+      responses:
+        "200":
+          description: OK
+          content:
+            application/yaml:
+              schema:
+                type: string
+                format: binary
+  /records/{recordID}/annotations:
+    post:
+      summary: 'handleCreateAnnotation — POST /records/{id}/annotations: аннотация записи черновой версии (201).'
+      description: |-
+        Валидация через domain.ValidateAnnotation
+        (confidence ∈ [0,1]); запись опубликованной версии → 409.
+      operationId: postRecordsByRecordIDAnnotations
+      parameters:
+        - name: recordID
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnnotationInput'
+        required: true
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  annotation_key:
+                    type: string
+                  record_id:
+                    type: integer
+                  status:
+                    type: string
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+  /search/similar:
+    post:
+      summary: 'handleSearchSimilar — POST /search/similar: поиск похожих записей по вектору с фильтрами версии/split/model (фильтры применяются до формирования результата; score — cosine similarity, по убыванию).'
+      operationId: postSearchSimilar
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                embedding_model:
+                  type: string
+                query_vector:
+                  type: array
+                  items:
+                    type: number
+                split:
+                  type: string
+                top_k:
+                  type: integer
+                version_id:
+                  type: string
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/searchItem'
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+        "422":
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+  /versions/{versionID}/checksum:
+    get:
+      summary: 'handleVersionChecksum — GET /versions/{id}/checksum: контрольная сумма опубликованной версии (sha256 по "external_key|content_hash\n").'
+      operationId: getVersionsByVersionIDChecksum
+      parameters:
+        - name: versionID
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  record_count:
+                    type: integer
+                  status:
+                    type: string
+                  version_checksum:
+                    type: string
+                  version_key:
+                    type: string
+        default:
+          description: Status code could not be determined
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+  /versions/{versionID}/embeddings{bulk}:
+    post:
+      summary: 'handleEmbeddingsBulk — POST /versions/{id}/embeddings:bulk: пакетная загрузка векторов через application.EmbeddingBulkInsert (идемпотентность по pair (record_id, embedding_model)); валидация §5: 384 конечных числа, ненулевой.'
+      operationId: postVersionsByVersionIDEmbeddingsBulk
+      parameters:
+        - name: versionID
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: bulk
+          in: path
+          required: true
+          schema:
+            type: string
+          x-warning: This parameter is present in the path but not found in the code.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                embeddings:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/EmbeddingInput'
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  inserted:
+                    type: integer
+                  skipped:
+                    type: integer
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+  /versions/{versionID}/export:
+    get:
+      summary: 'handleExport — GET /versions/{id}/export?format=jsonl&split=: потоковый экспорт записей (application/x-ndjson, одна JSON-запись на строку; весь датасет в память не загружается).'
+      operationId: getVersionsByVersionIDExport
+      parameters:
+        - name: versionID
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: format
+          in: query
+          schema:
+            type: string
+        - name: split
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/x-ndjson:
+              schema:
+                $ref: '#/components/schemas/exportItem'
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+        "422":
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+  /versions/{versionID}/records:
+    get:
+      summary: 'handleListRecords — GET /versions/{id}/records?split=&limit=&cursor=: записи с курсорной пагинацией (порядок created_at DESC, id DESC; keyset-курсор по паре (created_at, id) исключает дубли и пропуски).'
+      operationId: getVersionsByVersionIDRecords
+      parameters:
+        - name: versionID
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: string
+        - name: split
+          in: query
+          schema:
+            type: string
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/recordItem'
+                  next_cursor:
+                    type: string
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+        "422":
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+  /versions/{versionID}/records{bulk}:
+    post:
+      summary: 'handleRecordsBulk — POST /versions/{id}/records:bulk: пакетная загрузка записей через application.RecordBulkUpsert (идемпотентность по (version_id, external_key); конфликт content_hash → 409 и полный откат пакета в одной транзакции — частичных вставок нет).'
+      operationId: postVersionsByVersionIDRecordsBulk
+      parameters:
+        - name: versionID
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: bulk
+          in: path
+          required: true
+          schema:
+            type: string
+          x-warning: This parameter is present in the path but not found in the code.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                records:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/RecordInput'
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  conflicts:
+                    type: array
+                    items:
+                      type: object
+                  inserted:
+                    type: integer
+                  skipped:
+                    type: integer
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+        "409":
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  conflicts:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ConflictEntry'
+                  error:
+                    type: object
+                    additionalProperties:
+                      type: object
+  /versions/{versionID}/sample:
+    get:
+      summary: 'handleSample — GET /versions/{id}/sample?split=&n=&strategy=&seed=: random или stratified выборка.'
+      description: |-
+        Стратификация по канонической метке
+        (annotator_a), квоты — метод наибольших остатков, при равенстве остатка
+        порядок классов фиксируется по имени метки.
+      operationId: getVersionsByVersionIDSample
+      parameters:
+        - name: versionID
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: split
+          in: query
+          schema:
+            type: string
+        - name: "n"
+          in: query
+          schema:
+            type: string
+        - name: strategy
+          in: query
+          schema:
+            type: string
+        - name: seed
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/sampleItem'
+                  "n":
+                    type: integer
+                  strategy:
+                    type: string
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+        "422":
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+  /versions/{versionID}{publish}:
+    post:
+      summary: 'handlePublishVersion — POST /versions/{id}:publish: атомарная публикация draft-версии через application.PublishVersion (инварианты → 422, повторная публикация идемпотентна, чужой статус → 409).'
+      operationId: postVersionsByVersionIDPublish
+      parameters:
+        - name: versionID
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: publish
+          in: path
+          required: true
+          schema:
+            type: string
+          x-warning: This parameter is present in the path but not found in the code.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VersionState'
+        default:
+          description: Status code could not be determined
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+components:
+  schemas:
+    AnnotationInput:
+      type: object
+      description: AnnotationInput — аннотация из JSONL-потока.
+      properties:
+        annotation_key:
+          type: string
+        annotation_type:
+          type: string
+        annotator:
+          type: string
+        confidence:
+          type: string
+          description: может отсутствовать (nil)
+        external_key:
+          type: string
+        value:
+          description: Arbitrary JSON, copied verbatim (encoding/json.RawMessage).
+        version_key:
+          type: string
+    ConflictEntry:
+      type: object
+      description: ConflictEntry — детализация одного конфликта ключей.
+      properties:
+        external_key:
+          type: string
+        package_hash:
+          type: string
+        stored_hash:
+          type: string
+    EmbeddingInput:
+      type: object
+      description: EmbeddingInput — эмбеддинг из JSONL-потока.
+      properties:
+        embedding_model:
+          type: string
+        external_key:
+          type: string
+        vector:
+          type: array
+          items:
+            type: number
+        version_key:
+          type: string
+    RecordInput:
+      type: object
+      description: RecordInput — запись из JSONL-потока импорта (или HTTP-пакета).
+      properties:
+        content_hash:
+          type: string
+        external_key:
+          type: string
+        group_key:
+          type: string
+        payload:
+          description: Arbitrary JSON, copied verbatim (encoding/json.RawMessage).
+        split:
+          type: string
+        version_key:
+          type: string
+    VersionState:
+      type: object
+      description: VersionState — состояние версии (для ответа publish и идемпотентного повтора).
+      properties:
+        published_at:
+          type: string
+          format: date-time
+        record_count:
+          type: integer
+        status:
+          type: string
+        version_checksum:
+          type: string
+        version_key:
+          type: string
+    errorBody:
+      type: object
+      description: errorBody — конверт ошибки ответа (README.md, раздел «Ошибки»).
+      properties:
+        error:
+          $ref: '#/components/schemas/errorDetail'
+    errorDetail:
+      type: object
+      properties:
+        code:
+          type: integer
+        details:
+          type: array
+          items:
+            type: string
+        message:
+          type: string
+    exportItem:
+      type: object
+      description: exportItem — строка потокового экспорта JSONL.
+      properties:
+        content_hash:
+          type: string
+        external_key:
+          type: string
+        group_key:
+          type: string
+        id:
+          type: integer
+        payload:
+          description: Arbitrary JSON, copied verbatim (encoding/json.RawMessage).
+        split:
+          type: string
+    recordItem:
+      type: object
+      description: recordItem — запись в ответах GET /versions/{id}/records, sample и export.
+      properties:
+        content_hash:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        external_key:
+          type: string
+        group_key:
+          type: string
+        id:
+          type: integer
+        payload:
+          description: Arbitrary JSON, copied verbatim (encoding/json.RawMessage).
+        split:
+          type: string
+    sampleItem:
+      type: object
+      description: sampleItem — запись выборки; canonical_label обязателен для stratified.
+      properties:
+        canonical_label:
+          type: string
+        content_hash:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        external_key:
+          type: string
+        group_key:
+          type: string
+        id:
+          type: integer
+        payload:
+          description: Arbitrary JSON, copied verbatim (encoding/json.RawMessage).
+        split:
+          type: string
+    searchItem:
+      type: object
+      description: searchItem — результат векторного поиска.
+      properties:
+        external_key:
+          type: string
+        payload:
+          description: Arbitrary JSON, copied verbatim (encoding/json.RawMessage).
+        record_id:
+          type: integer
+        score:
+          type: number
+        split:
+          type: string
+    splitCounts:
+      type: object
+      properties:
+        test:
+          type: integer
+        train:
+          type: integer
+        val:
+          type: integer
+    statsVersion:
+      type: object
+      description: statsVersion — версия в ответе GET /datasets/{id}/stats.
+      properties:
+        annotated_records:
+          type: integer
+        annotation_coverage:
+          type: number
+        records_by_split:
+          $ref: '#/components/schemas/splitCounts'
+        version_key:
+          type: string
+    versionItem:
+      type: object
+      description: versionItem — версия в ответе GET /datasets/{id}/versions.
+      properties:
+        author:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        dataset_id:
+          type: string
+        id:
+          type: string
+        published_at:
+          type: string
+          format: date-time
+        record_count:
+          type: integer
+        status:
+          type: string
+        version_checksum:
+          type: string
+        version_key:
+          type: string
+        version_number:
+          type: integer

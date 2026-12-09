@@ -1,0 +1,54 @@
+# Конфигурация генератора OpenAPI-спеки (github.com/ehabterra/apispec).
+#
+# openapi/openapi.yaml генерится из Go-кода: `make spec` (проверка дрейфа —
+# `make spec-check`). НЕ редактировать openapi.yaml руками: при регенерации
+# правки затираются. Вся курация — только здесь.
+#
+# Требование к toolchain: Go ≥ 1.27 (директива go в go.mod проекта). brew-
+# бинарник apispec собран старым Go и скипает пакеты проекта («package
+# requires newer Go version»), поэтому Makefile запускает генератор через
+# `go run github.com/ehabterra/apispec/cmd/apispec@latest` из исходников.
+#
+# Про overrides и framework.responsePatterns (почему пусто — см. отчёт):
+#   * apispec не умеет ДОБАВЛЯТЬ response-коды через overrides — ApplyOverrides
+#     мутирует только уже найденные ответы (internal/spec/extractor.go), а коды
+#     404/409/422/500 вычисляются в рантайме в mapError (respond.go) и
+#     статически неразрешимы: fan-out-резолверы тула покрыли константы,
+#     ветвящиеся локалы (#579), поля конструкторов (#155) и struct-мапперы
+#     (#187), но не многозначный возврат `code, msg, details := mapError(err)`.
+#     Честное representation этого в спеке — `default` с телом errorBody.
+#   * 423 в коде не эммитится нигде (P0001 → 409 в mapError); README упомяает
+#     423, но контрактdriven-генерация фиксирует фактический код 409.
+
+info:
+  title: DataHub API
+  # Версия из cmd/datahub/main.go (const version).
+  version: "0.1.0"
+  description: >-
+    Backend для ML-датасетов: датасеты и версии, пакетная загрузка записей
+    и эмбеддингов, аннотации, публикация, контрольные хэши, random/stratified
+    выборки, экспорт NDJSON и векторный поиск Top-K cosine.
+
+    Спека генерится из Go-кода анализатором apispec (`make spec`); источник
+    правды — internal/adapter/http, контракт — README.md «Контракт API для
+    автоматических проверок». Ошибки идут конвертом {"error": {code, message,
+    details}}; статусы, вычисляемые в рантайме (mapError в respond.go),
+    документированы как `default` с телом errorBody.
+
+servers:
+  - url: "http://127.0.0.1:8000"
+    description: "Локальный запуск (docker compose, make up / make run)"
+
+# pgtype.Timestamptz — external-тип с кастомным marshaler'ом; без маппинга
+# тул ставит «assumed string» и предупреждение в description.
+typeMapping:
+  - goType: pgtype.Timestamptz
+    openapiType: { type: string, format: date-time }
+
+naming:
+  # Короткие идентификаторы операций вместо полных Go-символов
+  # (github.com/matvievsky/polygon/internal/adapter/http.Server.handleX).
+  operationId: method-path
+  # Короткие имена схем (errorBody вместо
+  # github_com_matvievsky_polygon_internal_adapter_http_errorBody).
+  schemaNames: short

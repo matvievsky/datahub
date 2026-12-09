@@ -1,81 +1,240 @@
-# DataHub — комплект тестового задания
+# DataHub — хранилище датасетов и подготовка ML-данных
 
-В комплект входят документ с заданием, синтетический датасет, генератор и пять открытых проверок. Другие проверки, применяемые при приёмке, в комплект не входят.
+Сервис хранения версионируемых датасетов (записи + аннотации + эмбеддинги) с
+пакетной загрузкой, публикацией версий, аналитическими SQL-запросами,
+воспроизводимой подготовкой train/val/test и выборок, курсорной пагинацией,
+потоковым экспортом и векторным поиском (pgvector HNSW).
 
-## Состав архива
+**Стек:** Go 1.27 + chi v5 + pgx v5, PostgreSQL 18 + pgvector, golang-migrate
+(embedded SQL), Docker Compose, cobra CLI. Python 3.11+ — только для генератора
+датасета и открытых black-box тестов (`tests/`). Redis не используется
+(решение owner: при масштабе ≤100k строк выигрыша нет; статистика — чистые
+SQL-агрегаты, см. [DESIGN.md](DESIGN.md)).
+
+## Документация проекта
+
+| Документ | Содержание |
+|---|---|
+| [DESIGN.md](DESIGN.md) | ER-диаграмма, ограничения, индексы, транзакции, bulk-стратегия, HNSW/ef_search, каскады, принятые решения |
+| [DATA_QUALITY.md](DATA_QUALITY.md) | Отчёт о качестве данных: sha256 файлов, счётчики, group→split, конфликты меток, покрытость эмбеддингами |
+| [BENCH.md](BENCH.md) | Отчёт нагрузочного тестирования: bulk 10k, ANN Top-10 по 100k, recall@10, HNSW ef_search, фильтрованный ANN |
+| [EXPLAIN.md](EXPLAIN.md) | Планы `EXPLAIN (ANALYZE, BUFFERS)` для пагинации, векторного поиска и агрегаций |
+| [DEMO.md](DEMO.md) | Демо-чеклист ТЗ §15, исполненный вживую на одноразовой БД `datahub_demo` |
+| [queries.sql](queries.sql) | 5 аналитических запросов (ТП §8) с результатами на dev-БД |
+| [PLAN.md](PLAN.md) / [TODO.md](TODO.md) | План реализации по фазам и текущий статус |
+
+## Требования
+
+- **Docker Desktop** (docker compose v2) — PostgreSQL 18 + pgvector в контейнере;
+- **Go 1.27+** — локальная сборка бинарника `bin/datahub`;
+- **Python 3.11+** — генератор датасета (только stdlib) и открытые тесты
+  (`pytest`, `requests`); в репо есть готовое окружение `.venv`.
+
+## Быстрый старт
+
+```bash
+make up        # собрать и поднять стек: db (PostgreSQL+pgvector) + db-migrate + datahub (:8000)
+make data      # сгенерировать датасет в ./data (50000 записей, 10000 эмбеддингов, seed 42)
+make import    # импортировать ./data в БД (идемпотентно; v1 → published, v2 → draft)
+```
+
+Проверить: `curl http://127.0.0.1:8000/health`.
+
+Порты (только loopback): PostgreSQL — `127.0.0.1:5432`, API — `127.0.0.1:8000`,
+тестовый API (профиль `test`) — `127.0.0.1:8001`.
+
+## Установка и окружение
+
+```bash
+# Python-окружение для генератора и открытых тестов
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-test.txt   # pytest, requests (генератор — только stdlib)
+
+# Go-бинарь (кросс-проверка локальной сборки; в compose собирается образ сам)
+make build-local        # -> bin/datahub
+```
+
+Конфигурация — через окружение (см. [.env.example](.env.example) и
+`internal/config/config.go`):
+
+| Переменная | По умолчанию | Назначение |
+|---|---|---|
+| `DATABASE_URL` | `postgresql://datahub:***@127.0.0.1:5432/datahub` | DSN PostgreSQL (pgx) |
+| `PORT` | `8000` | порт HTTP API (`serve`) |
+| `LOG_LEVEL` | `info` | `debug\|info\|warn\|error` |
+
+Пароль БД нигде в командах не указывается literal-ом: DSN берётся из
+`Makefile`-переменных
+(`DATABASE_URL`, производные `IT_DATABASE_URL`, `BENCH_DATABASE_URL`) или из env.
+
+## Миграции
+
+Схема применяется golang-migrate из embedded SQL (`internal/migrations/0001_init`):
+расширение `vector`, таблицы, identity, индексы, guard-триггеры.
+
+```bash
+make up               # one-shot сервис db-migrate применяет миграции при старте стека
+make migrate          # то же вручную: build-local + ./bin/datahub migrate (DSN из DATABASE_URL)
+make migrate-version  # напечатать применённую версию миграции
+make migrate-down     # откатить последний шаг
+```
+
+Миграции рассчитаны на чистую БД; dev-БД одноразовая — `make clean`
+(`docker compose down -v`) полностью сбрасывает состояние.
+
+## Генерация данных
+
+```bash
+make data   # = python3 generate_datahub_dataset.py --out ./data --records 50000 --embeddings 10000 --seed 42
+```
+
+Seed 42 фиксирует генерацию: два запуска дают байтово идентичные файлы.
+Состав `data/`: `datasets.json` (датасет `mlops_incidents`, версии v1/v2),
+`records.jsonl` (50000), `annotations.jsonl` (35360), `embeddings.jsonl`
+(10000 векторов × 384), `bulk_replay.jsonl` (300 записей для демо идемпотентности
+и конфликтов → v2), `invalid_examples.jsonl` (9 невалидных примеров — все
+отклоняются доменном валидатором), `search_queries.jsonl` (6 запросов),
+`manifest.json`. Файлы датасета gitignored — воспроизводятся генератором.
+
+Нагрузочный набор (для [BENCH.md](BENCH.md)):
+
+```bash
+python3 generate_datahub_dataset.py --out data/bench --records 100000 --embeddings 100000 --seed 42
+```
+
+## Импорт
+
+```bash
+make import                          # = ./bin/datahub import --data ./data (DSN из DATABASE_URL)
+./bin/datahub import --data ./data   # то же явно
+./bin/datahub replay --file data/bulk_replay.jsonl   # bulk-пакет: идемпотентный повтор / конфликт (409)
+```
+
+Импорт идемпотентен: повторный запуск даёт `inserted=0, skipped=<все>`.
+После импорта: v1 — `published` (40000 записей, checksum), v2 — `draft`
+(10000 записей). Отчёты о качестве — [DATA_QUALITY.md](DATA_QUALITY.md).
+
+## Запуск
+
+```bash
+make up          # весь стек в docker compose (db + db-migrate + datahub :8000)
+make serve       # API на хосте, foreground (DSN из DATABASE_URL)
+make run         # migrate + serve
+make logs        # логи сервиса
+make down        # остановить (том БД сохраняется); make clean — том удалить
+```
+
+Тестовый профиль (отдельная БД `datahub_test`, API на `127.0.0.1:8001`):
+
+```bash
+make up-test     # docker compose --profile test up --build -d
+```
+
+Dev-БД `datahub` — каноническая (50000/35360/10000, v1 published) и не
+используется тестами; открытые pytest запускаются только против `:8001`.
+
+## Тесты
+
+| Команда | Что запускает | Требования |
+|---|---|---|
+| `make test` | Go unit-тесты (канонический хэш, валидация, largest-remainder, курсоры) | — |
+| `make test-int` | Go integration + concurrency-тесты на одноразовой БД `datahub_it` (создаётся/пересоздаётся целью) | `make up` |
+| `make test-api` | Открытые black-box API-тесты организатора против test-профиля `:8001` | `make up-test` |
+| `make test-all` | Полная открытая сюита (data + api) против `:8001` | `make up-test` |
+
+```bash
+make test        # go test ./... (unit; integration skip-аются без env)
+make test-int    # интеграция + гонки: DATAHUB_IT_* DSN на datahub_it
+make test-all    # DATAHUB_BASE_URL=http://127.0.0.1:8001 .venv/bin/pytest -q  (5 passed)
+```
+
+Важно: голый `pytest -q` без `DATAHUB_BASE_URL` падает дефолтом на `:8000`
+(dev-сервис и каноническая БД) и создаёт тестовые датасеты в dev-БД —
+открытые тесты всегда запускайте через `make test-api` / `make test-all`
+(или с `DATAHUB_BASE_URL=http://127.0.0.1:8001`). Каталог `tests/` — комплект
+организатора, не редактируется.
+
+Собственные тесты (unit + integration + concurrency, 20 функций) покрывают
+идемпотентность bulk, откат конфликтного пакета, иммутабельность published,
+group→split между версиями, пагинацию без дублей/пропусков, экспорт, поиск
+и гонки publish/bulk. Планы запросов — [EXPLAIN.md](EXPLAIN.md).
+
+## Регенерация данных и сброс
+
+```bash
+# Полный сброс состояния (том БД удаляется):
+make clean            # docker compose down -v + rm -rf bin
+make up data import   # пересоздать стек, перегенерировать (seed 42), импортировать заново
+
+# Только данные (БД цела): повторный импорт идемпотентен (skipped=all);
+# для «чистой» загрузки — TRUNCATE через trust-сокет:
+docker compose exec -T db psql -U datahub -d datahub -c "TRUNCATE records, annotations, embeddings, groups, dataset_versions, datasets CASCADE"
+make import
+```
+
+## Структура репозитория
 
 ```text
-TASK_SPEC.docx                  Тестовое задание для кандидата
-README.md                       Эта инструкция
-requirements-generator.txt      Зависимости генератора
-requirements-test.txt           Зависимости автоматических тестов
- generate_datahub_dataset.py    Генератор датасета
-pytest.ini                      Маркеры pytest
- data/                           Готовый набор данных
- tests/                          Автоматические проверки
+cmd/datahub/            cobra CLI: serve, migrate, migrate-version, import, replay, split, sample, bench
+internal/config/        загрузка env-конфигурации
+internal/domain/        канонический хэш, валидация (§5 ТЗ), доменные ошибки
+internal/application/   bulk_upsert, publish, импорт JSONL, sampling, split, replay
+internal/adapter/http/  chi-роутер: 14 маршрутов (контракт ниже)
+internal/adapter/postgres/ пул pgx, запуск миграций
+internal/migrations/    embedded SQL (golang-migrate): 0001_init
+internal/integration/   integration + concurrency тесты (datahub_it)
+tests/                  открытые black-box тесты организатора (pytest)
+scripts/                smoke/verify SQL фазы 1
+data/                   датасет (gitignored; генератор + seed 42)
+docker-compose.yml      db + db-migrate + datahub (:8000); профиль test: datahub_test (:8001)
+Makefile                все команды запуска/тестов/бенчей
+queries.sql, EXPLAIN.md, BENCH.md, DATA_QUALITY.md, DESIGN.md, DEMO.md
 ```
 
-## Зависимости генератора
-
-Генератор `generate_datahub_dataset.py` рассчитан на **Python 3.11 или новее** и использует только стандартную библиотеку Python. Сторонние пакеты устанавливать не нужно.
+## CLI-справка
 
 ```bash
-python generate_datahub_dataset.py --out ./data --records 50000 --embeddings 10000 --seed 42
+./bin/datahub serve              # HTTP API (PORT, DATABASE_URL)
+./bin/datahub migrate [--down]   # миграции
+./bin/datahub migrate-version    # применённая версия миграции
+./bin/datahub import --data DIR  # импорт каталога JSONL (идемпотентный)
+./bin/datahub replay --file F    # bulk-пакет записей (идемпотентность/конфликт)
+./bin/datahub split --seed 42    # детерминированный train/val/test 80/10/10 по group_key (CSV)
+./bin/datahub sample --version v1 --strategy stratified --n 100 --seed 42   # воспроизводимая выборка (CSV)
+./bin/datahub bench [bulk|ann|hnsw|filtered]   # нагрузочные замеры (см. BENCH.md; guard отклоняет dev/test БД)
 ```
 
-Для отдельного нагрузочного набора векторов:
-
-```bash
-python generate_datahub_dataset.py --out ./benchmark --records 100000 --embeddings 100000 --seed 42
-```
-
-Параметр `--records` задаёт число записей. `--embeddings` задаёт число векторов и не может превышать число записей. `--seed` фиксирует генерацию.
-
-## Зависимости автоматических тестов
-
-Тесты используют Python 3.11+, `pytest` и `requests`.
-
-```bash
-python -m pip install -r requirements-test.txt
-```
-
-Приложение DataHub и PostgreSQL должны быть запущены отдельно. Команда запуска зависит от реализации кандидата.
-
-## Запуск проверок
-
-### Проверить предоставленные файлы — без приложения
-
-```bash
-pytest -m data -q
-```
-
-Один пример проверяет основные числовые показатели из `manifest.json`. Корректность остальных файлов нужно проверять самостоятельно при импорте.
-
-### Проверить HTTP API кандидата
-
-Сначала запустите PostgreSQL и приложение. По умолчанию тесты подключаются к `http://127.0.0.1:8000` и проверяют `GET /health`.
-
-Linux/macOS:
-
-```bash
-export DATAHUB_BASE_URL=http://127.0.0.1:8000
-pytest -m api -q
-```
-
-PowerShell:
-
-```powershell
-$env:DATAHUB_BASE_URL = "http://127.0.0.1:8000"
-pytest -m api -q
-```
-
-Четыре открытых API-теста проверяют базовую идемпотентность загрузки, откат конфликтного пакета, неизменяемость опубликованных версий и курсорную пагинацию. Запуск всех открытых тестов: `pytest -q`.
-
-Тесты создают собственные временные наборы записей, которые не удаляются автоматически. Используйте отдельную тестовую БД. Предоставленные тесты проверяют только часть требований: кандидат должен добавить собственные тесты, включая проверки SQL, валидации и подготовки ML-данных.
+`split` и `sample` детерминированы: два запуска при одинаковых seed/параметрах
+дают идентичный результат (проверено юнит-тестами и end-to-end sha256).
 
 ## Контракт API для автоматических проверок
 
-Тесты являются black-box проверками: они не зависят от названий ORM-моделей и внутренней структуры проекта. Для совместимости с тестами приложение должно поддерживать следующие запросы и минимальные поля ответов.
+Тесты являются black-box проверками: они не зависят от названий ORM-моделей и
+внутренней структуры проекта. Для совместимости с тестами приложение поддерживает
+следующие запросы и минимальные поля ответов.
+
+### Полная таблица маршрутов (14)
+
+| Метод | Маршрут | Назначение |
+|---|---|---|
+| GET | `/health` | healthcheck (открытые тесты) |
+| POST | `/datasets` | создание датасета (201; дубликат `dataset_key` → 409) |
+| POST | `/datasets/{datasetID}/versions` | создание версии (201, статус `draft`) |
+| GET | `/datasets/{datasetID}/versions` | список версий датасета |
+| GET | `/datasets/{datasetID}/stats` | статистика по версиям (SQL-агрегаты) |
+| POST | `/versions/{versionID}/records:bulk` | пакетная загрузка записей (200; конфликт → 409 + rollback) |
+| GET | `/versions/{versionID}/records` | записи с курсорной пагинацией (`split`, `limit`, `cursor`) |
+| POST | `/versions/{versionID}/embeddings:bulk` | пакетная загрузка эмбеддингов (200) |
+| POST | `/versions/{versionID}:publish` | публикация версии (200, идемпотентно) |
+| GET | `/versions/{versionID}/checksum` | контрольный хэш версии |
+| GET | `/versions/{versionID}/sample` | random/stratified выборка (`split`, `n`, `strategy`, `seed`) |
+| GET | `/versions/{versionID}/export` | потоковый экспорт NDJSON (`format=jsonl`, `split`) |
+| POST | `/records/{recordID}/annotations` | аннотация записи (201; published → 409) |
+| POST | `/search/similar` | векторный поиск Top-K cosine с фильтрами version/split/model |
+
+Ошибки: некорректные данные → `400`/`422` (пакет не записывается частично);
+конфликты ключей и правки опубликованной версии → `409` (ТЗ допускает `423`
+для заблокированной версии; реализация отдаёт `409`).
 
 ### Создание тестового пространства
 
@@ -102,7 +261,8 @@ pytest -m api -q
 }
 ```
 
-Успешный ответ: HTTP `201`, JSON с полями `id`, `version_key`, `status`. Новая версия имеет статус `draft`.
+Успешный ответ: HTTP `201`, JSON с полями `id`, `version_key`, `status`.
+Новая версия имеет статус `draft`.
 
 ### Пакетная загрузка записей
 
@@ -122,9 +282,12 @@ pytest -m api -q
 }
 ```
 
-Хэш считается от канонического JSON-объекта `{"group_key": ..., "split": ..., "payload": ...}`: UTF-8, `ensure_ascii=false`, сортировка ключей, разделители `,` и `:` без пробелов.
+Хэш считается от канонического JSON-объекта `{"group_key": ..., "split": ..., "payload": ...}`:
+UTF-8, `ensure_ascii=false`, сортировка ключей, разделители `,` и `:` без пробелов.
 
-Успешный ответ: HTTP `200` и JSON с целочисленными полями `inserted`, `skipped` и массивом `conflicts`. Повтор той же записи увеличивает `skipped`, но не `inserted`. Конфликт содержимого существующего ключа возвращает HTTP `409`; весь пакет откатывается.
+Успешный ответ: HTTP `200` и JSON с целочисленными полями `inserted`, `skipped`
+и массивом `conflicts`. Повтор той же записи увеличивает `skipped`, но не `inserted`.
+Конфликт содержимого существующего ключа возвращает HTTP `409`; весь пакет откатывается.
 
 ### Загрузка эмбеддингов
 
@@ -142,7 +305,8 @@ pytest -m api -q
 }
 ```
 
-В реальном запросе вектор содержит ровно 384 конечных числа. Нулевой вектор для cosine-поиска отклоняется. Успешный ответ: HTTP `200`.
+В реальном запросе вектор содержит ровно 384 конечных числа. Нулевой вектор
+для cosine-поиска отклоняется (422). Успешный ответ: HTTP `200`.
 
 ### Аннотации
 
@@ -158,19 +322,26 @@ pytest -m api -q
 }
 ```
 
-Успешный ответ: HTTP `201`. Значение `confidence` должно быть в диапазоне от 0 до 1 включительно.
+Успешный ответ: HTTP `201`. Значение `confidence` должно быть в диапазоне
+от 0 до 1 включительно.
 
 ### Публикация и неизменяемость
 
 `POST /versions/{version_id}:publish`
 
-Успешный ответ: HTTP `200`, JSON содержит `status: "published"`. Повторная публикация может вернуть идемпотентный успешный ответ. Изменение записей, аннотаций и эмбеддингов опубликованной версии возвращает HTTP `409` или `423`.
+Успешный ответ: HTTP `200`, JSON содержит `status: "published"`. Повторная
+публикация возвращает идемпотентный успешный ответ. Изменение записей, аннотаций и эмбеддингов опубликованной версии
+возвращает HTTP `409` (ТЗ допускает `423`; реализация — `409`; DB-level
+guard-триггеры дублируют проверку на уровне схемы).
 
 ### Получение записей и курсорная пагинация
 
 `GET /versions/{version_id}/records?split=train&limit=3&cursor=...`
 
-Ответ: JSON с `items` (массив записей) и `next_cursor` (строка или `null`). Каждый элемент содержит `id`, `external_key`, `group_key`, `split`, `payload`, `content_hash`. Порядок стабилен: `created_at DESC, id DESC`; курсор должен исключать дубли и пропуски между страницами.
+Ответ: JSON с `items` (массив записей) и `next_cursor` (строка или `null`).
+Каждый элемент содержит `id`, `external_key`, `group_key`, `split`, `payload`,
+`content_hash`. Порядок стабилен: `created_at DESC, id DESC`; курсор исключает
+дубли и пропуски между страницами (keyset по `(created_at, id)`).
 
 ### Статистика
 
@@ -184,12 +355,16 @@ pytest -m api -q
 - `annotation_coverage` — доля размеченных записей от 0 до 1.
 
 Несколько аннотаций одной записи считаются одной размеченной записью.
+Статистика — чистые SQL-агрегаты (Redis не используется).
 
 ### Stratified sampling
 
 `GET /versions/{version_id}/sample?split=train&n=4&strategy=stratified&seed=42`
 
-Ответ содержит `items`. Для stratified-выборки каждый элемент содержит `canonical_label`. Канонической считается метка от `annotator_a`. Для округления квот используйте метод наибольших остатков; при равенстве остатка порядок классов фиксируйте, например, по имени метки.
+Ответ содержит `items`. Для stratified-выборки каждый элемент содержит
+`canonical_label`. Канонической считается метка от `annotator_a`. Для округления
+квот используется метод наибольших остатков; при равенстве остатка порядок
+классов фиксируется по имени метки. Записи без разметки в stratified не попадают.
 
 ### Векторный поиск
 
@@ -205,26 +380,60 @@ pytest -m api -q
 }
 ```
 
-Ответ содержит `items` с `external_key` и `score`. `score` — cosine similarity; результаты отсортированы по убыванию. Фильтры версии и split применяются до формирования результата.
+Ответ содержит `items` с `external_key` и `score`. `score` — cosine similarity;
+результаты отсортированы по убыванию. Фильтры версии и split применяются до
+формирования результата. Нулевой/размерности ≠384/неконечный вектор → 422.
 
 ### Потоковый экспорт
 
 `GET /versions/{version_id}/export?format=jsonl&split=train`
 
-Ответ — `application/x-ndjson` или `application/jsonl`, одна JSON-запись на строку. Каждая строка содержит как минимум `external_key`, `group_key`, `split`, `payload`, `content_hash`.
+Ответ — `application/x-ndjson`, одна JSON-запись на строку. Каждая строка
+содержит как минимум `external_key`, `group_key`, `split`, `payload`,
+`content_hash`. Стриминг по server-side страницам (весь датасет в память не
+грузится), порядок воспроизводим (`ORDER BY id`).
 
-### Ошибки
+## OpenAPI и интерактивная документация
 
-Некорректные данные возвращают HTTP `400` или `422`. Конфликты ключей и попытки изменить опубликованную версию возвращают HTTP `409` или `423`. Невалидные данные не должны приводить к частичной записи пакета.
+Спека `openapi/openapi.yaml` генерится из Go-кода анализатором
+[apispec](https://github.com/ehabterra/apispec) и руками не редактируется;
+курация — через `openapi/apispec.yaml` (title, версия, servers, имена
+операций и схем).
 
-## Что проверяют тесты и чего они не проверяют
+```bash
+make spec         # регенерация openapi/openapi.yaml (нужен Go ≥1.27)
+make spec-check   # проверка дрейфа: регенерация + diff с закоммиченным файлом
+```
 
-Пять открытых тестов демонстрируют только отдельные сценарии. Они не заменяют тесты самого кандидата и не означают, что прохождение предоставленных проверок гарантирует приёмку. В частности, тесты не могут полностью проверить наличие всех нужных индексов, качество схемы на уровне исходного SQL, объяснение планов `EXPLAIN`, настройки HNSW и реальную производительность на другом оборудовании. Эти части проверяются по миграциям, `queries.sql`, `DESIGN.md` и демонстрации.
+Сервис отдаёт два auxiliary-маршрута (вне контракта ТЗ): `GET /openapi.yaml` —
+тело спеки (`application/yaml`) и `GET /docs` — интерактивная документация
+(Scalar, spec — `/openapi.yaml`). Коды, вычисляемые в рантайме в `mapError`
+(404/409/422/500), статически анализатором неразрешимы, поэтому в спеке
+задокументированы как ответ `default` с конвертом `errorBody`.
+
+Ограничение генератора: сегменты маршрутов с двоеточием (`records:bulk`,
+`:publish`) apispec рендерит как параметры `{bulk}`/`{publish}` с маркером
+`x-warning` — конфиг-опции для path-маппера тула нет. Фактические URL — как
+в контрактной таблице выше: с двоеточием.
+
+## Что проверяют открытые тесты и чего они не проверяют
+
+Пять открытых тестов (`tests/`) демонстрируют только отдельные сценарии:
+идемпотентность загрузки, откат конфликтного пакета, неизменяемость
+опубликованных версий, курсорную пагинацию и проверку датасета. Они не заменяют
+собственные тесты кандидата и не означают, что прохождение предоставленных
+проверок гарантирует приёмку. В частности, тесты не могут полностью проверить
+наличие всех нужных индексов, качество схемы на уровне исходного SQL, объяснение
+планов `EXPLAIN`, настройки HNSW и реальную производительность на другом
+оборудовании. Эти части проверяются по миграциям, `queries.sql`, `DESIGN.md`,
+`EXPLAIN.md`, `BENCH.md` и демонстрации ([DEMO.md](DEMO.md)).
 
 ## Сдача через GitHub
 
-1. Создайте **отдельный GitHub-репозиторий** для решения DataHub. Разместите в нём весь исходный код приложения, миграции, конфигурации, скрипты, открытые и собственные тесты, `README.md`, `DESIGN.md`, `queries.sql` и результаты анализа качества данных.
-2. Не коммитьте секреты, `.env` с паролями, виртуальные окружения, системные дампы и временные файлы. Большие исходные JSONL разрешено воспроизводить с помощью вложенного генератора, если команды и seed описаны в README.
-3. Репозиторий может быть публичным; для приватного предоставьте проверяющему доступ по GitHub-аккаунту, который сообщит организатор задания.
-4. Отправьте организатору **ссылку на GitHub-репозиторий** и идентификатор итогового коммита или ветки. Архив не заменяет GitHub-репозиторий.
-
+1. Отдельный GitHub-репозиторий (public) со всем исходным кодом, миграциями,
+   конфигурацией, скриптами, открытыми и собственными тестами, `README.md`,
+   `DESIGN.md`, `queries.sql` и результатами анализа качества данных.
+2. Секреты, `.env`, venv, дампы и временные файлы не коммитятся; большие
+   исходные JSONL воспроизводятся генератором (команды и seed — выше).
+3. Организатору отправляются ссылка на репозиторий и идентификатор итогового
+   коммита или ветки.
