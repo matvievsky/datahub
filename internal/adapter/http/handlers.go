@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math/rand"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -820,9 +819,9 @@ func (s *Server) handleSample(w http.ResponseWriter, r *http.Request) {
 	rng := rand.New(rand.NewSource(seed))
 	var sel []labeledRecord
 	if strategy == "stratified" {
-		sel = stratifiedSelect(recs, n, rng)
+		sel = application.StratifiedSelect(recs, n, rng, func(lr labeledRecord) *string { return lr.CanonicalLabel })
 	} else {
-		sel = randomSelect(recs, n, rng)
+		sel = application.RandomSelect(recs, n, rng)
 	}
 	items := make([]sampleItem, 0, len(sel))
 	for _, lr := range sel {
@@ -833,81 +832,6 @@ func (s *Server) handleSample(w http.ResponseWriter, r *http.Request) {
 		"strategy": strategy,
 		"n":        len(items),
 	})
-}
-
-func randomSelect(recs []labeledRecord, n int, rng *rand.Rand) []labeledRecord {
-	pool := make([]labeledRecord, len(recs))
-	copy(pool, recs)
-	rng.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
-	if n > len(pool) {
-		n = len(pool)
-	}
-	return pool[:n]
-}
-
-// stratifiedSelect — stratified-выборка методом наибольших остатков:
-// квота класса = floor(n * count_class / total), остаток n*count_class % total;
-// недостающие места передаются классам с наибольшим остатком, при равенстве —
-// по имени метки (пустая/отсутствующая метка сортируется первой по строке).
-func stratifiedSelect(recs []labeledRecord, n int, rng *rand.Rand) []labeledRecord {
-	total := len(recs)
-	if n >= total {
-		return randomSelect(recs, n, rng)
-	}
-	type stratum struct {
-		key  string
-		rem  int
-		recs []labeledRecord
-	}
-	strata := make([]*stratum, 0, 8)
-	index := make(map[string]*stratum, 8)
-	for _, lr := range recs {
-		key := ""
-		if lr.CanonicalLabel != nil {
-			key = *lr.CanonicalLabel
-		}
-		st, ok := index[key]
-		if !ok {
-			st = &stratum{key: key}
-			index[key] = st
-			strata = append(strata, st)
-		}
-		st.recs = append(st.recs, lr)
-	}
-	quotas := make([]int, len(strata))
-	seats := n
-	for i, st := range strata {
-		quotas[i] = n * len(st.recs) / total
-		st.rem = (n * len(st.recs)) % total
-		seats -= quotas[i]
-	}
-	order := make([]int, len(strata))
-	for i := range order {
-		order[i] = i
-	}
-	sort.Slice(order, func(a, b int) bool {
-		sa, sb := strata[order[a]], strata[order[b]]
-		if sa.rem != sb.rem {
-			return sa.rem > sb.rem
-		}
-		return sa.key < sb.key
-	})
-	for i := 0; i < seats && i < len(order); i++ {
-		quotas[order[i]]++
-	}
-	out := make([]labeledRecord, 0, n)
-	for i, st := range strata {
-		pool := make([]labeledRecord, len(st.recs))
-		copy(pool, st.recs)
-		rng.Shuffle(len(pool), func(a, b int) { pool[a], pool[b] = pool[b], pool[a] })
-		take := quotas[i]
-		if take > len(pool) {
-			take = len(pool)
-		}
-		out = append(out, pool[:take]...)
-	}
-	rng.Shuffle(len(out), func(a, b int) { out[a], out[b] = out[b], out[a] })
-	return out
 }
 
 // handleExport — GET /versions/{id}/export?format=jsonl&split=: потоковый

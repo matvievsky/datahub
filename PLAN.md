@@ -47,10 +47,10 @@
 - [x] `GET /versions/{id}/export?format=jsonl&split=` — `application/x-ndjson`, NDJSON-стриминг по server-side страницам (весь датасет в память не грузится), порядок воспроизводим
 
 ## Фаза 4 — queries.sql + ML-утилиты
-- [ ] `queries.sql`: (1) записи по версиям/split + доля размеченных; (2) распределение классов (canonical label annotator_a) + конфликтующие; (3) diff v1/v2 по external_key (новые/исчезнувшие/изменённые по content_hash); (4) курсорная пагинация; (5) Top-K cosine с фильтрами (точный vs ANN)
-- [ ] `EXPLAIN (ANALYZE, BUFFERS)` ×3 (пагинация, ANN-поиск, агрегация) + краткое объяснение планов
-- [ ] Утилита train/val/test 80/10/10 по `group_key` (фиксированный seed; инцидент целиком в одной выборке; два запуска → идентичный результат)
-- [ ] Утилита sampling: воспроизводимость random/stratified при одинаковых seed/параметрах
+- [x] `queries.sql`: (1) записи по версиям/split + доля размеченных; (2) распределение классов (canonical label annotator_a) + конфликтующие; (3) diff v1/v2 по external_key (новые/исчезнувшие/изменённые по content_hash); (4) курсорная пагинация; (5) Top-K cosine с фильтрами (точный vs ANN)
+- [x] `EXPLAIN (ANALYZE, BUFFERS)` ×3 (пагинация, ANN-поиск, агрегация) + краткое объяснение планов
+- [x] Утилита train/val/test 80/10/10 по `group_key` (фиксированный seed; инцидент целиком в одной выборке; два запуска → идентичный результат)
+- [x] Утилита sampling: воспроизводимость random/stratified при одинаковых seed/параметрах
 
 ## Фаза 5 — Производительность
 - [ ] Бенч-датасет: генератор `--records 100000 --embeddings 100000 --seed 42`

@@ -1,6 +1,7 @@
-// Command datahub is the single binary for the DataHub service:
-// HTTP API (serve), schema migrations (migrate), dataset import (import — Phase 2)
-// and performance benchmarks (bench — Phase 5).
+// Command datahub — единый бинарник сервиса DataHub: HTTP API (serve),
+// миграции схемы (migrate), импорт датасета (import — фаза 2), детерминированные
+// ML-утилиты (split, sample — фаза 4) и бенчмарки производительности (bench —
+// фаза 5).
 package main
 
 import (
@@ -39,6 +40,8 @@ func main() {
 		migrateVersionCmd(cfg),
 		importCmd(cfg),
 		replayCmd(cfg),
+		splitCmd(cfg),
+		sampleCmd(cfg),
 	)
 
 	if err := root.Execute(); err != nil {
