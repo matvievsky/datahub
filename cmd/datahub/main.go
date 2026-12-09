@@ -37,6 +37,8 @@ func main() {
 		serveCmd(cfg, log),
 		migrateCmd(cfg, log),
 		migrateVersionCmd(cfg),
+		importCmd(cfg),
+		replayCmd(cfg),
 	)
 
 	if err := root.Execute(); err != nil {

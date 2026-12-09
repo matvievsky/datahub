@@ -1,7 +1,7 @@
 # DataHub — текущий статус
 
-Состояние: Pivot на Go+chi+DDD закоммичен (b043352). Миграции 0001_init в Go (embedded SQL)
-портированы из проверенного Alembic DDL; end-to-end верификация фаз 0/1 — в работе.
+Состояние: фазы 0/1 (compose без Redis + test-профиль, d7d7240) и фаза 2 (domain/application/CLI/DATA_QUALITY)
+— реализованы, верифицированы end-to-end и закоммичены.
 
 ## Решения (owner, 2026-12-08)
 - Redis — НЕ используется: stats = чистые SQL-агрегаты (в задании опционален; выигрыша при ≤100k нет).
@@ -13,7 +13,7 @@
 
 ## Текущая работа (по шагам, каждый шаг — субагент, верификация+коммит — архитектор)
 1. compose/Makefile по решениям (без Redis, профиль test) + верификация фаз 0/1 — ГОТОВО (чистая БД → mig 1 dirty=false, /health, pytest -m data, test-профиль на :8001; пароль ДСН нормализован на datahub)
-2. Фаза 2: canonical hash + bulk_upsert + publish (application/domain) + CLI-импортёр + DATA_QUALITY
+2. Фаза 2: canonical hash + bulk_upsert + publish (application/domain) + CLI-импортёр + DATA_QUALITY — ГОТОВО (верифицировано архитектором: 50000/35360/10000; v1 published record_count=40000 checksum=84ec480a…; v2 draft; повторный импорт inserted=0/skipped=all; hash parity с tests/helpers.py; go test 6 passed; invalid_examples 9/9)
 3. Фаза 3: HTTP API (контракт README)
 4. Фаза 4: queries.sql + ML-утилиты (split 80/10/10, sampling) + 3×EXPLAIN
 5. Фаза 5: bench (100k, bulk 10k, ANN p50/p95, recall@10, HNSW)

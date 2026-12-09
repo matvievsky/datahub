@@ -22,18 +22,18 @@
 - [x] golang-migrate: одна миграционная цепочка с чистой БД — embedded SQL в `internal/migrations` (0001_init, включая `CREATE EXTENSION vector`). Статус: Go migrations ported from verified Alembic DDL; round-trip verification pending this run
 
 ## Фаза 2 — Домен + CLI-импортёр (ядро; Go: доменные сервисы `internal/domain` + `internal/application`, CLI `cmd/datahub import`)
-- [ ] Канонический `content_hash`: JSON `{group_key, split, payload}`, UTF-8, `ensure_ascii=False`, сортировка ключей, разделители `,,`:` без пробелов, `allow_nan=False`
-- [ ] `bulk_upsert` (общий сервис API и CLI):
+- [x] Канонический `content_hash`: JSON `{group_key, split, payload}`, UTF-8, `ensure_ascii=False`, сортировка ключей, разделители `,,`:` без пробелов, `allow_nan=False`
+- [x] `bulk_upsert` (общий сервис API и CLI):
   - new → insert; key+hash совпадает → noop (skipped); key+hash различаются → conflict
   - conflict → 409 + **полный rollback пакета** (одна транзакция, частичной вставки нет)
   - race-safe: `INSERT ... ON CONFLICT DO NOTHING` + post-check хэша (конфликт от параллельной вставки тоже 409 + rollback)
-- [ ] `publish` (общий сервис):
+- [x] `publish` (общий сервис):
   - атомарный `draft → published`: `UPDATE ... WHERE id=$1 AND status='draft'`, rowcount==0 → идемпотентный повтор
   - в той же транзакции: `record_count` + контрольный хэш версии (sha256 по отсортированным `(external_key, content_hash)`)
   - предпубликационная проверка инвариантов (группы/split, ссылки аннотаций и эмбеддингов)
-- [ ] Валидация: все правила §5; 9 `invalid_examples.jsonl` → 400/422 (покрывается тестами)
-- [ ] CLI-импортёр: JSONL чанками, идемпотентный повторный запуск; records → (version_key, external_key)→record_id → annotations, embeddings; publish v1, v2 остаётся draft
-- [ ] `DATA_QUALITY.md`: sha256 по manifest, счётчики (записи/аннотации/векторы), group→split, конфликтующие канонические метки, покрываемость эмбеддингами
+- [x] Валидация: все правила §5; 9 `invalid_examples.jsonl` отклоняются на доменном уровне (HTTP 400/422 — фаза 3)
+- [x] CLI-импортёр: JSONL чанками, идемпотентный повторный запуск; records → (version_key, external_key)→record_id → annotations, embeddings; publish v1, v2 остаётся draft
+- [x] `DATA_QUALITY.md`: sha256 по manifest, счётчики (записи/аннотации/векторы), group→split, конфликтующие канонические метки, покрываемость эмбеддингами
 
 ## Фаза 3 — API (контракт README; Go + chi v5, `internal/adapter/http`)
 - [ ] `POST /datasets`, `POST /datasets/{id}/versions` (201)
