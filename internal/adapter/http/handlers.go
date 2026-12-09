@@ -3,7 +3,6 @@ package http
 import (
 	"bufio"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -430,23 +429,9 @@ func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 	var cursorTS time.Time
 	var cursorID int64
 	if cs := q.Get("cursor"); cs != "" {
-		raw, derr := base64.RawURLEncoding.DecodeString(cs)
+		var derr error
+		cursorTS, cursorID, derr = DecodeCursor(cs)
 		if derr != nil {
-			writeBadRequest(w, "invalid cursor")
-			return
-		}
-		parts := strings.Split(string(raw), "|")
-		if len(parts) != 2 {
-			writeBadRequest(w, "invalid cursor")
-			return
-		}
-		cursorTS, err = time.Parse(time.RFC3339Nano, parts[0])
-		if err != nil {
-			writeBadRequest(w, "invalid cursor")
-			return
-		}
-		cursorID, err = strconv.ParseInt(parts[1], 10, 64)
-		if err != nil {
 			writeBadRequest(w, "invalid cursor")
 			return
 		}
@@ -496,8 +481,7 @@ func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 	if len(items) > limit {
 		items = items[:limit]
 		last := items[limit-1]
-		encoded := base64.RawURLEncoding.EncodeToString(
-			[]byte(last.CreatedAt.Format(time.RFC3339Nano) + "|" + strconv.FormatInt(last.ID, 10)))
+		encoded := EncodeCursor(last.CreatedAt, last.ID)
 		nextCursor = &encoded
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": nextCursor})

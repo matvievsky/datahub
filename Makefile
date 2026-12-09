@@ -9,7 +9,7 @@ BASE_URL     ?= http://127.0.0.1:8000
 export DATABASE_URL
 
 .PHONY: up up-test down restart logs build build-local migrate migrate-down migrate-version \
-        serve run import test test-api bench bench-setup bench-drop tidy fmt vet clean data
+        serve run import test test-api test-int test-int-drop bench bench-setup bench-drop tidy fmt vet clean data
 
 ## Infrastructure -----------------------------------------------------------
 
@@ -70,6 +70,19 @@ test:             ## Go unit + integration tests
 
 test-api:         ## Public black-box API tests (needs: make up-test)
 	DATAHUB_BASE_URL=http://127.0.0.1:8001 .venv/bin/pytest -m api -q
+
+IT_DB              ?= datahub_it
+# Integration-test DSNs are derived from DATABASE_URL (database name swapped);
+# credentials are never hardcoded here.
+IT_ADMIN_URL       ?= $(DATABASE_URL:5432/datahub=5432/postgres)
+IT_DATABASE_URL    ?= $(DATABASE_URL:5432/datahub=5432/$(IT_DB))
+
+test-int:          ## Integration + concurrency tests against $(IT_DB) (needs: make up)
+	@$(COMPOSE) exec -T db psql -U datahub -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$(IT_DB)'" | grep -q 1 || $(COMPOSE) exec -T db psql -U datahub -d postgres -c 'CREATE DATABASE $(IT_DB)'
+	@DATAHUB_IT_ADMIN_URL='$(IT_ADMIN_URL)' DATAHUB_IT_DATABASE_URL='$(IT_DATABASE_URL)' go test ./... -count=1
+
+test-int-drop:     ## Drop the integration test DB $(IT_DB)
+	$(COMPOSE) exec -T db psql -U datahub -d postgres -c 'DROP DATABASE IF EXISTS $(IT_DB)'
 
 BENCH_DB           ?= datahub_bench
 BENCH_DATA         ?= ./data/bench
