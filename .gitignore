@@ -12,6 +12,7 @@ venv/
 # Датасет: воспроизводится генератором (см. README), не коммитим
 data/*.json
 data/*.jsonl
+data/bench/
 
 # Системное/временное
 .DS_Store

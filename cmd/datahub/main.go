@@ -42,6 +42,7 @@ func main() {
 		replayCmd(cfg),
 		splitCmd(cfg),
 		sampleCmd(cfg),
+		benchCmd(cfg),
 	)
 
 	if err := root.Execute(); err != nil {

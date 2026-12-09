@@ -16,6 +16,6 @@
 2. Фаза 2: canonical hash + bulk_upsert + publish (application/domain) + CLI-импортёр + DATA_QUALITY — ГОТОВО (верифицировано архитектором: 50000/35360/10000; v1 published record_count=40000 checksum=84ec480a…; v2 draft; повторный импорт inserted=0/skipped=all; hash parity с tests/helpers.py; go test 6 passed; invalid_examples 9/9)
 3. Фаза 3: HTTP API (контракт README) — ГОТОВО (верифицировано архитектором: открытые pytest 4 passed против :8001; 8/8 маршрутов контракта README + 6 доп.; build/vet/test/gofmt green; dev-БД не тронута; Makefile test-api переведён на .venv/bin/pytest)
 4. Фаза 4: queries.sql + ML-утилиты (split 80/10/10, sampling) + 3×EXPLAIN — ГОТОВО (верифицировано архитектором: queries.sql 5 запросов EXIT=0 end-to-end против dev-БД; split×2 и sample random/stratified×2 → идентичные sha256; 12 юнит-тестов детерминизма; EXPLAIN.md — 6 планов; открытые pytest 4/4 после рефакторинга handlers)
-5. Фаза 5: bench (100k, bulk 10k, ANN p50/p95, recall@10, HNSW)
+5. Фаза 5: bench (100k, bulk 10k, ANN p50/p95, recall@10, HNSW) — ГОТОВО (верифицировано: bulk p50 441ms/p95 507ms; ANN warm p50 3.31ms/p95 4.87ms + exact 16.86ms; recall@10 0.524@ef40 → 0.842@ef400, объяснение плотного кластера расстояний; guard отклоняет dev/test БД; BENCH.md 269 строк; dev-БД цела 50000/35360/10000; datahub_bench одноразовая; pytest 4/4)
 6. Фаза 6: собственные unit/integration/concurrency-тесты + открытые pytest на test-профиле
 7. Фаза 7: README/DESIGN/DATA_QUALITY + демо-чеклист §15 + финальный коммит/push

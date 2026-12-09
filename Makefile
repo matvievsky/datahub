@@ -9,7 +9,7 @@ BASE_URL     ?= http://127.0.0.1:8000
 export DATABASE_URL
 
 .PHONY: up up-test down restart logs build build-local migrate migrate-down migrate-version \
-        serve run import test test-api bench tidy fmt vet clean data
+        serve run import test test-api bench bench-setup bench-drop tidy fmt vet clean data
 
 ## Infrastructure -----------------------------------------------------------
 
@@ -71,9 +71,25 @@ test:             ## Go unit + integration tests
 test-api:         ## Public black-box API tests (needs: make up-test)
 	DATAHUB_BASE_URL=http://127.0.0.1:8001 .venv/bin/pytest -m api -q
 
-bench:            ## Performance benchmarks (Phase 5)
+BENCH_DB           ?= datahub_bench
+BENCH_DATA         ?= ./data/bench
+# Bench DSN is derived from DATABASE_URL (database name swapped); credentials
+# are never hardcoded here.
+BENCH_DATABASE_URL ?= $(DATABASE_URL:5432/datahub=5432/$(BENCH_DB))
+
+bench-setup:      ## Create + migrate + import the throwaway bench DB $(BENCH_DB) (Phase 5)
 	$(MAKE) build-local
-	./bin/datahub bench
+	@$(COMPOSE) exec -T db psql -U datahub -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$(BENCH_DB)'" | grep -q 1 || $(COMPOSE) exec -T db psql -U datahub -d postgres -c 'CREATE DATABASE $(BENCH_DB)'
+	DATABASE_URL=$(BENCH_DATABASE_URL) ./bin/datahub migrate
+	@test -f $(BENCH_DATA)/records.jsonl || { echo "missing $(BENCH_DATA)/records.jsonl — generate it first:"; echo "  python3 generate_datahub_dataset.py --out $(BENCH_DATA) --records 100000 --embeddings 100000 --seed 42"; exit 1; }
+	DATABASE_URL=$(BENCH_DATABASE_URL) ./bin/datahub import --data $(BENCH_DATA)
+
+bench:            ## Performance benchmarks (Phase 5) against $(BENCH_DB) — see BENCH.md
+	$(MAKE) build-local
+	DATABASE_URL=$(BENCH_DATABASE_URL) ./bin/datahub bench
+
+bench-drop:       ## Drop the throwaway bench DB $(BENCH_DB)
+	$(COMPOSE) exec -T db psql -U datahub -d postgres -c 'DROP DATABASE IF EXISTS $(BENCH_DB)'
 
 ## Housekeeping -----------------------------------------------------------------
 
