@@ -17,7 +17,8 @@ FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata \
     && addgroup -S app && adduser -S app -G app
 COPY --from=build /out/datahub /usr/local/bin/datahub
+COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 USER app
 EXPOSE 8000
-ENTRYPOINT ["datahub"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["serve"]

@@ -9,14 +9,16 @@ BASE_URL     ?= http://127.0.0.1:8000
 export DATABASE_URL
 
 .PHONY: up up-test down restart logs build build-local migrate migrate-down migrate-version \
-        serve run import test test-api test-all test-int test-int-drop bench bench-setup bench-drop tidy fmt vet spec spec-check clean data
+        serve run import test test-api test-all test-int test-int-drop bench bench-setup bench-drop tidy fmt vet spec spec-check hooks clean data
 
 ## Infrastructure -----------------------------------------------------------
 
-up:               ## Build and start the full stack (db, migrate, datahub)
+up:               ## Build and start the full stack (db, datahub); migrations run at container start
 	$(COMPOSE) up --build -d
 
-up-test:          ## Build and start the stack plus the "test" profile (test DB on :8001)
+up-test:          ## Build and start the stack plus the "test" profile (creates datahub_test, test API on :8001)
+	$(COMPOSE) up -d --wait db
+	@$(COMPOSE) exec -T db psql -U datahub -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='datahub_test'" | grep -q 1 || $(COMPOSE) exec -T db psql -U datahub -d postgres -c 'CREATE DATABASE datahub_test'
 	$(COMPOSE) --profile test up --build -d
 
 down:             ## Stop the stack (keeps the DB volume)
@@ -109,20 +111,24 @@ bench-drop:       ## Drop the throwaway bench DB $(BENCH_DB)
 
 ## OpenAPI --------------------------------------------------------------------
 
-# The generator runs from source via `go run ...@latest`: the brew binary is
+# The generator runs from source via `go run ...@v0.5.12` (pinned so the
+# drift-gate does not depend on upstream releases): the brew binary is
 # built with an older Go and skips this module's packages. Requires Go >=1.27
 # (the go directive in go.mod). If the module is unreachable over the network,
-# build it locally and replace `go run ...@latest` in both targets below:
-#   git clone --depth 1 https://github.com/ehabterra/apispec.git /tmp/apispec-src
+# build it locally and replace `go run ...@v0.5.12` in both targets below:
+#   git clone --depth 1 --branch v0.5.12 https://github.com/ehabterra/apispec.git /tmp/apispec-src
 #   cd /tmp/apispec-src && go build -o /tmp/apispec ./cmd/apispec
 spec:               ## Regenerate openapi/openapi.yaml from Go code (apispec)
-	go run github.com/ehabterra/apispec/cmd/apispec@latest -d . --config openapi/apispec.yaml -o openapi/openapi.yaml --strict
+	go run github.com/ehabterra/apispec/cmd/apispec@v0.5.12 -d . --config openapi/apispec.yaml -o openapi/openapi.yaml --strict
 
 spec-check:         ## Regenerate to a temp file and diff; non-zero exit on drift
 	@set -e; dir=$$(mktemp -d); \
 	trap 'rm -rf "$$dir"' EXIT; \
-	go run github.com/ehabterra/apispec/cmd/apispec@latest -d . --config openapi/apispec.yaml -o "$$dir/openapi.yaml" --strict; \
+	go run github.com/ehabterra/apispec/cmd/apispec@v0.5.12 -d . --config openapi/apispec.yaml -o "$$dir/openapi.yaml" --strict; \
 	if ! diff -u openapi/openapi.yaml "$$dir/openapi.yaml"; then echo "openapi/openapi.yaml drifted from code — run: make spec"; exit 1; fi
+
+hooks:              ## One-time: core.hooksPath -> .githooks (pre-commit regenerates the spec)
+	git config core.hooksPath .githooks
 
 ## Housekeeping -----------------------------------------------------------------
 

@@ -1,7 +1,9 @@
-# DataHub dev stack: PostgreSQL 18 + pgvector, one-shot migration runner and
-# the datahub service itself.
-#   make up        -> full stack (db, db-migrate, datahub)
-#   make up-test   -> adds the "test" profile (datahub_test DB on 127.0.0.1:8001)
+# DataHub dev stack: PostgreSQL 18 + pgvector and the datahub service itself.
+# Migrations run inside the container on start (docker/entrypoint.sh:
+# `datahub migrate` then `exec datahub serve`; no-op on an already-migrated DB).
+#   make up        -> full stack (db, datahub); migrations applied at container start
+#   make up-test   -> Makefile creates the datahub_test DB (idempotent), then
+#                     starts the "test" profile (datahub-test on 127.0.0.1:8001)
 #   make import    -> dataset import (host binary, same DSN)
 name: polygon
 
@@ -24,16 +26,6 @@ services:
       timeout: 3s
       retries: 15
 
-  # one-shot: applies embedded migrations (iofs) from an empty database
-  db-migrate:
-    build: .
-    command: ["migrate"]
-    environment:
-      DATABASE_URL: postgresql://datahub:datahub@db:5432/datahub
-    depends_on:
-      db:
-        condition: service_healthy
-
   datahub:
     build: .
     command: ["serve"]
@@ -45,8 +37,6 @@ services:
     depends_on:
       db:
         condition: service_healthy
-      db-migrate:
-        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8000/health"]
       interval: 10s
@@ -57,29 +47,10 @@ services:
   # ---------------------------------------------------------------------------
   # "test" profile (make up-test): isolated test DB datahub_test, API on 8001.
   # Disabled by default; default services above come up without this profile.
+  # The datahub_test database is created idempotently by the Makefile
+  # (make up-test) before this profile starts; migrations run at container
+  # start via the same entrypoint as the datahub service.
   # ---------------------------------------------------------------------------
-  test-db-init:
-    image: pgvector/pgvector:pg18
-    command: 'psql -h db -U datahub -d postgres -c "CREATE DATABASE datahub_test" || true'
-    environment:
-      PGPASSWORD: "datahub"
-    profiles: ["test"]
-    depends_on:
-      db:
-        condition: service_healthy
-
-  db-migrate-test:
-    build: .
-    command: ["migrate"]
-    environment:
-      DATABASE_URL: postgresql://datahub:datahub@db:5432/datahub_test
-    profiles: ["test"]
-    depends_on:
-      db:
-        condition: service_healthy
-      test-db-init:
-        condition: service_completed_successfully
-
   datahub-test:
     build: .
     command: ["serve"]
@@ -92,8 +63,6 @@ services:
     depends_on:
       db:
         condition: service_healthy
-      db-migrate-test:
-        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8000/health"]
       interval: 10s

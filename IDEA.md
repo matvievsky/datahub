@@ -1,90 +1,54 @@
-# DataHub — план реализации (тестовое задание)
+# DataHub — сводка исходного замысла
 
-Репо: отдельное GitHub (private), стек: Go 1.27 + chi (v5) + pgx (v5), PostgreSQL 18 + pgvector, golang-migrate (embedded SQL), Docker Compose. Python (pytest) остаётся ТОЛЬКО для открытых black-box тестов (tests/) и генератора данных.
+> План реализации фаз 0–7 полностью выполнен; чек-лист устарел и сжат в конспект.
+> Полная история решений — в git; текущее состояние проекта — в README.md и DESIGN.md.
 
-Решение по стеку (owner, 2026-12-08): API-сервис пишется на Go (chi v5 + pgx v5), НЕ Python/FastAPI; DDD/clean-architecture layout: `cmd/datahub` (cobra-сабкоманды: serve, migrate, migrate-version, import, bench) + `internal/{config, domain, application, adapter/postgres, adapter/http, migrations}`; миграции — golang-migrate с embedded SQL в `internal/migrations` (0001_init); PostgreSQL 18 + pgvector через docker-compose: `db` + `redis` (опционально) + `db-migrate` (one-shot) + `datahub` (порт 8000); все команды запуска/тестов — в Makefile (up/down/build/migrate/serve/run/import/test/test-api/bench).
+**Замысел.** Take-home проект: backend-хранилище ML-датасетов — записи, аннотации,
+эмбеддинги — с версионированием (draft/published), публикацией с контрольным хэшем,
+поиском по близости, выборками и экспортом.
 
-## Фаза 0 — Репо и скелет
+**Стек (решение owner, 2026-12-08).** Go 1.27 + chi v5 + pgx v5; PostgreSQL 18 + pgvector;
+golang-migrate (embedded SQL); Docker Compose; cobra CLI (`serve`, `migrate`,
+`migrate-version`, `import`, `bench`, `split`, `sample`, `replay`); Python — только
+открытые black-box pytest и генератор данных. Clean-архитектура: `cmd/datahub` +
+`internal/{config, domain, application, adapter/{http, postgres}, migrations}`.
+Redis изначально допускался как опция — в итоге **не используется** (решение owner).
 
-- [ ] Отдельный GitHub-репо (private), `.gitignore`: без секретов, `.env`, venv, дампов, временных файлов
-- [ ] `docker-compose.yml`: `pgvector/pgvector:pg18` (`db`) + `redis` (опционально) + `db-migrate` (one-shot, golang-migrate) + `datahub` (порт 8000); отдельная тестовая БД
-- [ ] go.mod: chi v5, pgx v5, golang-migrate, cobra; Makefile: up/down/build/migrate/serve/run/import/test/test-api/bench; Python-венв только requirements-test.txt (pytest, requests, httpx) для открытых тестов
-- [ ] Skeleton `cmd/datahub` (cobra: serve, migrate, migrate-version, import, bench) + `internal/{config, domain, application, adapter/postgres, adapter/http, migrations}`: `GET /health` (chi), запуск через compose
-- [ ] Открытые `pytest -m data -q` — зелёные
+**Фазы 0–7 (все выполнены).**
+0. Репо, скелет cmd/internal, compose, `GET /health`.
+1. Модель данных: 5 таблиц (`datasets`, `dataset_versions`, `records`, `annotations`,
+   `embeddings`), unique/FK/CHECK-ограничения, индексы под курсорную пагинацию и ANN
+   (HNSW, `vector_cosine_ops`), таблица `groups` для race-safe инварианта group→split,
+   триггер иммутабельности опубликованной версии.
+2. Домен + CLI-импортёр: канонический `content_hash`, race-safe `bulk_upsert`
+   (конфликт → 409 + полный rollback пакета), атомарный `publish`
+   (record_count + version_checksum в той же транзакции, идемпотентный повтор).
+3. API: 12 контрактных маршрутов README — datasets/versions, records:bulk,
+   embeddings:bulk, :publish, annotations, keyset-пагинация, stats, sample
+   (random/stratified, largest-remainder), search/similar (cosine), export NDJSON.
+4. `queries.sql` (5 аналитических запросов) + EXPLAIN ANALYZE (6 планов, EXPLAIN.md)
+   + ML-утилиты `split` (train/val/test 80/10/10 по group_key) и `sample`.
+5. Производительность: BENCH.md — bulk 10k, ANN по 100k, recall@10 против точного
+   поиска, настройка HNSW `ef_search`.
+6. Тесты: unit (канонический хэш, split/sampling, курсоры), integration (живой
+   Postgres: идемпотентность, rollback, иммутабельность, гонки), открытые pytest.
+7. Документация (README, DESIGN, DATA_QUALITY, DEMO, BENCH, EXPLAIN) и сдача.
 
-## Фаза 1 — Модель данных и миграции (с чистой БД)
+**Ключевые сложности (где проваливаются):**
+1. Race-safe bulk: уникальный индекс как финальный арбитр, `ON CONFLICT DO NOTHING`
+   + post-check хэша; конфликт от параллельной вставки → 409 + rollback всего пакета.
+2. group_key → один split во всех версиях: `groups(dataset_id, group_key)` UNIQUE,
+   first-writer-wins, второй писатель получает 422.
+3. Атомарный publish: условный UPDATE по status (rowcount — арбитр гонки), checksum
+   и record_count в той же транзакции.
+4. Фильтрованный ANN: фильтры version/split до ранжирования; HNSW с селективным
+   фильтром может вернуть <K; recall@10 замеряется против точного поиска.
+5. Курсорная пагинация при равных `created_at` (батч-вставка): keyset
+   `(created_at DESC, id DESC)`, id обязателен как tiebreaker.
+6. Байтовое точное соответствие canonical JSON: сортировка ключей, `ensure_ascii=False`,
+   разделители без пробелов — иначе ложные конфликты при replay.
 
-- [ ] Таблицы: `datasets`, `dataset_versions`, `records`, `annotations`, `embeddings`
-  - FK + `UNIQUE(version_id, external_key)`; `UNIQUE(record_id, embedding_model)`
-  - CHECK: `split IN (train,val,test)`; payload — JSONB-объект с непустым `text`; `confidence` [0,1]; вектор 384 конечных числа
-  - `dataset_versions`: status (draft/published/archived), `record_count`, `version_checksum`, публикация
-- [ ] Индексы: `(version_id, split, created_at DESC, id DESC)` — курсорная пагинация; HNSW `vector_cosine_ops`; `group_key`
-- [ ] Инвариант group→split: таблица `groups(dataset_id, group_key, split)` c `UNIQUE(dataset_id, group_key)` — DB-level enforcement, race-safe
-- [ ] Trigger: запрет INSERT/UPDATE/DELETE по записям/аннотациям/эмбеддингам опубликованной версии (409/423)
-- [x] golang-migrate: одна миграционная цепочка с чистой БД — embedded SQL в `internal/migrations` (0001_init, включая `CREATE EXTENSION vector`). Статус: Go migrations ported from verified Alembic DDL; round-trip verification pending this run
-
-## Фаза 2 — Домен + CLI-импортёр (ядро; Go: доменные сервисы `internal/domain` + `internal/application`, CLI `cmd/datahub import`)
-
-- [ ] Канонический `content_hash`: JSON `{group_key, split, payload}`, UTF-8, `ensure_ascii=False`, сортировка ключей, разделители `,,`:` без пробелов, `allow_nan=False`
-- [ ] `bulk_upsert` (общий сервис API и CLI):
-  - new → insert; key+hash совпадает → noop (skipped); key+hash различаются → conflict
-  - conflict → 409 + **полный rollback пакета** (одна транзакция, частичной вставки нет)
-  - race-safe: `INSERT ... ON CONFLICT DO NOTHING` + post-check хэша (конфликт от параллельной вставки тоже 409 + rollback)
-- [ ] `publish` (общий сервис):
-  - атомарный `draft → published`: `UPDATE ... WHERE id=$1 AND status='draft'`, rowcount==0 → идемпотентный повтор
-  - в той же транзакции: `record_count` + контрольный хэш версии (sha256 по отсортированным `(external_key, content_hash)`)
-  - предпубликационная проверка инвариантов (группы/split, ссылки аннотаций и эмбеддингов)
-- [ ] Валидация: все правила §5; 9 `invalid_examples.jsonl` → 400/422 (покрывается тестами)
-- [ ] CLI-импортёр: JSONL чанками, идемпотентный повторный запуск; records → (version_key, external_key)→record_id → annotations, embeddings; publish v1, v2 остаётся draft
-- [ ] `DATA_QUALITY.md`: sha256 по manifest, счётчики (записи/аннотации/векторы), group→split, конфликтующие канонические метки, покрываемость эмбеддингами
-
-## Фаза 3 — API (контракт README; Go + chi v5, `internal/adapter/http`)
-
-- [ ] `POST /datasets`, `POST /datasets/{id}/versions` (201)
-- [ ] `POST /versions/{id}/records:bulk` (200: inserted/skipped/conflicts; 409 conflict), `POST /versions/{id}/embeddings:bulk` (200)
-- [ ] `POST /versions/{id}:publish` (200, `status: published`, идемпотентно)
-- [ ] `POST /records/{id}/annotations` (201; confidence [0,1]; в published → 409/423)
-- [ ] `GET /versions/{id}/records?split=&limit=&cursor=` — keyset-пагинация `(created_at DESC, id DESC)`, `items` + `next_cursor` (base64-тап), без дублей и пропусков
-- [ ] `GET /datasets/{id}/stats` — versions: `records_by_split`, `annotated_records`, `annotation_coverage` (SQL-агрегаты; опц. Redis-кэш с инвалидацией при записи/publish)
-- [ ] `GET /versions/{id}/sample?split=&n=&strategy=&seed=` — random + stratified по канонической метке (`annotator_a`); квоты — largest-remainder, при равенстве остатка — по имени метки; записи без разметки исключаются (задокументировать)
-- [ ] `POST /search/similar` — cosine similarity, фильтры version+split до ранжирования, `top_k`, сортировка по убыванию
-- [ ] `GET /versions/{id}/export?format=jsonl&split=` — `application/x-ndjson`, NDJSON-стриминг по server-side страницам (весь датасет в память не грузится), порядок воспроизводим
-
-## Фаза 4 — queries.sql + ML-утилиты
-
-- [ ] `queries.sql`: (1) записи по версиям/split + доля размеченных; (2) распределение классов (canonical label annotator_a) + конфликтующие; (3) diff v1/v2 по external_key (новые/исчезнувшие/изменённые по content_hash); (4) курсорная пагинация; (5) Top-K cosine с фильтрами (точный vs ANN)
-- [ ] `EXPLAIN (ANALYZE, BUFFERS)` ×3 (пагинация, ANN-поиск, агрегация) + краткое объяснение планов
-- [ ] Утилита train/val/test 80/10/10 по `group_key` (фиксированный seed; инцидент целиком в одной выборке; два запуска → идентичный результат)
-- [ ] Утилита sampling: воспроизводимость random/stratified при одинаковых seed/параметрах
-
-## Фаза 5 — Производительность
-
-- [ ] Бенч-датасет: генератор `--records 100000 --embeddings 100000 --seed 42`
-- [ ] Bulk 10k записей: p50/p95 (ориентир ~5 c)
-- [ ] ANN-поиск по 100k: p50/p95 (ориентир ~200 ms), **recall@10 против точного поиска**
-- [ ] HNSW: `ef_search`, поведение фильтрованного ANN (почему может быть <K результатов)
-- [ ] Отчёт: оборудование, конфиг PostgreSQL, методология
-
-## Фаза 6 — Собственные тесты
-
-- [ ] Unit: канонический хэш, 9 invalid_examples, largest-remainder, кодирование курсоров
-- [ ] Интеграция: идемпотентность bulk, rollback конфликтного пакета, иммутабельность published, group→split между версиями, пагинация (все записи, без дублей/пропусков), экспорт (порядок+содержимое), search (фильтры+сортировка), повторный импорт без дублей
-- [ ] Concurrency: гонка publish (два запроса), параллельный bulk (без дублей, один выигравший)
-- [ ] Открытые тесты: `pytest -q` (data + api) на отдельной тестовой БД
-
-## Фаза 7 — Документация и сдача
-
-- [ ] `README.md`: установка, миграции, импорт, запуск, тесты, регенерация данных (команды + seed)
-- [ ] `DESIGN.md`: ER-диаграмма, ограничения, назначение индексов, транзакции, стратегия bulk-вставки, HNSW/ef_search, политика каскадов/удаления, принятые решения (включая трактовку zero-вектора, prefilter/postfilter)
-- [ ] `DATA_QUALITY.md` + отчёт нагрузочного тестирования
-- [ ] Демо-чеклист §15: чистая БД → миграции → импорт → повторный импорт → конфликтный bulk → запрет изменения published → group/split → SQL-агрегации/пагинация/экспорт → векторный поиск с планом → открытые тесты
-- [ ] Финальный коммит; организатору — ссылка на репо + хэш/ветка
-
-## Ключевые сложности (где проваливаются)
-
-1. **Race-safe bulk с атомарным rollback**: pre-check (new/noop/conflict) + вставка — классический TOCTOU. Уникальный индекс как финальный арбитр, `ON CONFLICT DO NOTHING`, post-check хэша; конфликт от параллельной вставки → 409 + rollback всего пакета.
-2. **group_key → один split во всех версиях**: межверсионный инвариант без декларативного ограничения → таблица `groups` c `UNIQUE(dataset_id, group_key)` (первый писатель выигрывает, второй — 422) + тесты.
-3. **Атомарный publish**: условный UPDATE по status (rowcount — арбитр гонки), checksum+record_count в той же транзакции, идемпотентный повтор.
-4. **Фильтрованный ANN**: фильтры version+split до ранжирования; HNSW + selective-фильтр может вернуть <K; замер recall@10 против точного; решение prefilter/postfilter — в DESIGN.md.
-5. **Курсорная пагинация при равных `created_at`** (батч-вставка одной меткой времени): keyset `(created_at, id)` — id обязателен как tiebreaker.
-6. **Байтовое точное соответствие canonical JSON**: любой отступ/порядок/`ensure_ascii` → ложные конфликты в bulk_replay.
+**Статус.** Публичное репо github.com/matvievsky/polygon. Frozen-основа сдачи — `a8d8735`;
+поверх неё: OpenAPI-контракт (генерация apispec, `/docs`, `/openapi.yaml`), упрощение
+compose до `db` + `datahub` (+ test-профиль) с migrate-on-start, pre-commit хук
+регенерации спеки. Проект функционально завершён; далее — только инженерная гигиена.

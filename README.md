@@ -21,7 +21,7 @@ SQL-агрегаты, см. [DESIGN.md](DESIGN.md)).
 | [EXPLAIN.md](EXPLAIN.md) | Планы `EXPLAIN (ANALYZE, BUFFERS)` для пагинации, векторного поиска и агрегаций |
 | [DEMO.md](DEMO.md) | Демо-чеклист ТЗ §15, исполненный вживую на одноразовой БД `datahub_demo` |
 | [queries.sql](queries.sql) | 5 аналитических запросов (ТП §8) с результатами на dev-БД |
-| [PLAN.md](PLAN.md) / [TODO.md](TODO.md) | План реализации по фазам и текущий статус |
+| [PLAN.md](PLAN.md) | План реализации по фазам (исторический документ) |
 
 ## Требования
 
@@ -33,7 +33,7 @@ SQL-агрегаты, см. [DESIGN.md](DESIGN.md)).
 ## Быстрый старт
 
 ```bash
-make up        # собрать и поднять стек: db (PostgreSQL+pgvector) + db-migrate + datahub (:8000)
+make up        # собрать и поднять стек: db (PostgreSQL+pgvector) + datahub (:8000); миграции применяются при старте контейнера
 make data      # сгенерировать датасет в ./data (50000 записей, 10000 эмбеддингов, seed 42)
 make import    # импортировать ./data в БД (идемпотентно; v1 → published, v2 → draft)
 ```
@@ -73,7 +73,7 @@ make build-local        # -> bin/datahub
 расширение `vector`, таблицы, identity, индексы, guard-триггеры.
 
 ```bash
-make up               # one-shot сервис db-migrate применяет миграции при старте стека
+make up               # миграции применяются при старте контейнера datahub (entrypoint: datahub migrate → serve)
 make migrate          # то же вручную: build-local + ./bin/datahub migrate (DSN из DATABASE_URL)
 make migrate-version  # напечатать применённую версию миграции
 make migrate-down     # откатить последний шаг
@@ -117,7 +117,7 @@ make import                          # = ./bin/datahub import --data ./data (DSN
 ## Запуск
 
 ```bash
-make up          # весь стек в docker compose (db + db-migrate + datahub :8000)
+make up          # весь стек в docker compose (db + datahub :8000; миграции при старте контейнера)
 make serve       # API на хосте, foreground (DSN из DATABASE_URL)
 make run         # migrate + serve
 make logs        # логи сервиса
@@ -186,7 +186,7 @@ internal/integration/   integration + concurrency тесты (datahub_it)
 tests/                  открытые black-box тесты организатора (pytest)
 scripts/                smoke/verify SQL фазы 1
 data/                   датасет (gitignored; генератор + seed 42)
-docker-compose.yml      db + db-migrate + datahub (:8000); профиль test: datahub_test (:8001)
+docker-compose.yml      db + datahub (:8000, миграции в entrypoint); профиль test: datahub_test (:8001)
 Makefile                все команды запуска/тестов/бенчей
 queries.sql, EXPLAIN.md, BENCH.md, DATA_QUALITY.md, DESIGN.md, DEMO.md
 ```
@@ -403,7 +403,15 @@ guard-триггеры дублируют проверку на уровне с�
 ```bash
 make spec         # регенерация openapi/openapi.yaml (нужен Go ≥1.27)
 make spec-check   # проверка дрейфа: регенерация + diff с закоммиченным файлом
+make hooks        # один раз: pre-commit хук, регенерирующий спеку
 ```
+
+После `make hooks` хук `.githooks/pre-commit` автоматически регенерирует спеку,
+если в коммит попадают Go-файлы (`*.go`, `go.mod`, `go.sum`), и пере-стейджит
+результат. Режим строгий: при сбое генератора коммит блокируется — `go run`
+офлайн работает из тёплого кэша модулей, поэтому сбой означает реально
+сломанное состояние; аварийный выход — `git commit --no-verify`. Хуку нужны
+`go` и `make` в PATH (коммиты из терминала).
 
 Сервис отдаёт два auxiliary-маршрута (вне контракта ТЗ): `GET /openapi.yaml` —
 тело спеки (`application/yaml`) и `GET /docs` — интерактивная документация

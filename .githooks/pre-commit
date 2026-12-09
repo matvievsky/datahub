@@ -1,0 +1,25 @@
+#!/bin/sh
+# pre-commit: регенерация OpenAPI-спеки, когда в коммите есть Go-исходники.
+#
+# Строгий режим: если apispec не отработал, хук выходит с ненулевым кодом и
+# git блокирует коммит. Обоснование: `go run ...@v0.5.12` офлайн работает из
+# тёплого GOMODCACHE (после первого `make spec`), поэтому сбой означает
+# реально сломанное состояние; протухшая спека в коммите хуже блокировки.
+# Аварийный выход: git commit --no-verify.
+# Требует go/make в PATH (коммиты из терминала; GUI-клиенты могут их не иметь).
+
+set -e
+
+# Быстрый путь: спека зависит только от Go-исходников и манифеста.
+staged=$(git diff --cached --name-only -- '*.go' go.mod go.sum)
+if [ -z "$staged" ]; then
+  exit 0
+fi
+
+make spec
+
+# Пере-стейдж regenerated-спеки, чтобы коммит остался согласованным.
+if ! git diff --quiet -- openapi/openapi.yaml; then
+  git add openapi/openapi.yaml
+  echo "pre-commit: openapi/openapi.yaml регенерирована и пере-стейджена"
+fi
