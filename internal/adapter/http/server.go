@@ -32,7 +32,8 @@ func NewServer(pool *pgxpool.Pool, cfg config.Config, log *slog.Logger) *Server 
 	return &Server{pool: pool, cfg: cfg, log: log}
 }
 
-// Router builds the chi router. Domain routes are added in Phase 3.
+// Router builds the chi router with all contract endpoints (README.md,
+// «Контракт API для автоматических проверок»; ТЗ §10).
 func (s *Server) Router() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -41,8 +42,25 @@ func (s *Server) Router() http.Handler {
 	r.Use(middleware.Recoverer)
 
 	r.Get("/health", s.handleHealth)
-	// Phase 3: /datasets, /datasets/{id}/versions, /versions/{id}/*,
-	// /records/{id}/annotations, /search/similar — see README contract.
+
+	// Датасеты и версии.
+	r.Post("/datasets", s.handleCreateDataset)
+	r.Post("/datasets/{datasetID}/versions", s.handleCreateVersion)
+	r.Get("/datasets/{datasetID}/versions", s.handleListVersions)
+	r.Get("/datasets/{datasetID}/stats", s.handleDatasetStats)
+
+	// Операции над версией (кастомные глаголы с суффиксом «:»).
+	r.Post("/versions/{versionID}/records:bulk", s.handleRecordsBulk)
+	r.Get("/versions/{versionID}/records", s.handleListRecords)
+	r.Post("/versions/{versionID}/embeddings:bulk", s.handleEmbeddingsBulk)
+	r.Post("/versions/{versionID}:publish", s.handlePublishVersion)
+	r.Get("/versions/{versionID}/checksum", s.handleVersionChecksum)
+	r.Get("/versions/{versionID}/sample", s.handleSample)
+	r.Get("/versions/{versionID}/export", s.handleExport)
+
+	// Аннотации и векторный поиск.
+	r.Post("/records/{recordID}/annotations", s.handleCreateAnnotation)
+	r.Post("/search/similar", s.handleSearchSimilar)
 
 	return r
 }

@@ -69,7 +69,7 @@ test:             ## Go unit + integration tests
 	go test ./...
 
 test-api:         ## Public black-box API tests (needs: make up-test)
-	DATAHUB_BASE_URL=http://127.0.0.1:8001 pytest -m api -q
+	DATAHUB_BASE_URL=http://127.0.0.1:8001 .venv/bin/pytest -m api -q
 
 bench:            ## Performance benchmarks (Phase 5)
 	$(MAKE) build-local

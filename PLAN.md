@@ -36,15 +36,15 @@
 - [x] `DATA_QUALITY.md`: sha256 по manifest, счётчики (записи/аннотации/векторы), group→split, конфликтующие канонические метки, покрываемость эмбеддингами
 
 ## Фаза 3 — API (контракт README; Go + chi v5, `internal/adapter/http`)
-- [ ] `POST /datasets`, `POST /datasets/{id}/versions` (201)
-- [ ] `POST /versions/{id}/records:bulk` (200: inserted/skipped/conflicts; 409 conflict), `POST /versions/{id}/embeddings:bulk` (200)
-- [ ] `POST /versions/{id}:publish` (200, `status: published`, идемпотентно)
-- [ ] `POST /records/{id}/annotations` (201; confidence [0,1]; в published → 409/423)
-- [ ] `GET /versions/{id}/records?split=&limit=&cursor=` — keyset-пагинация `(created_at DESC, id DESC)`, `items` + `next_cursor` (base64-тап), без дублей и пропусков
-- [ ] `GET /datasets/{id}/stats` — versions: `records_by_split`, `annotated_records`, `annotation_coverage` (чистые SQL-агрегаты; Redis — не используется по решению 2026-12-08)
-- [ ] `GET /versions/{id}/sample?split=&n=&strategy=&seed=` — random + stratified по канонической метке (`annotator_a`); квоты — largest-remainder, при равенстве остатка — по имени метки; записи без разметки исключаются (задокументировать)
-- [ ] `POST /search/similar` — cosine similarity, фильтры version+split до ранжирования, `top_k`, сортировка по убыванию
-- [ ] `GET /versions/{id}/export?format=jsonl&split=` — `application/x-ndjson`, NDJSON-стриминг по server-side страницам (весь датасет в память не грузится), порядок воспроизводим
+- [x] `POST /datasets`, `POST /datasets/{id}/versions` (201)
+- [x] `POST /versions/{id}/records:bulk` (200: inserted/skipped/conflicts; 409 conflict), `POST /versions/{id}/embeddings:bulk` (200)
+- [x] `POST /versions/{id}:publish` (200, `status: published`, идемпотентно)
+- [x] `POST /records/{id}/annotations` (201; confidence [0,1]; в published → 409/423)
+- [x] `GET /versions/{id}/records?split=&limit=&cursor=` — keyset-пагинация `(created_at DESC, id DESC)`, `items` + `next_cursor` (base64-тап), без дублей и пропусков
+- [x] `GET /datasets/{id}/stats` — versions: `records_by_split`, `annotated_records`, `annotation_coverage` (чистые SQL-агрегаты; Redis — не используется по решению 2026-12-08)
+- [x] `GET /versions/{id}/sample?split=&n=&strategy=&seed=` — random + stratified по канонической метке (`annotator_a`); квоты — largest-remainder, при равенстве остатка — по имени метки; записи без разметки исключаются (задокументировать)
+- [x] `POST /search/similar` — cosine similarity, фильтры version+split до ранжирования, `top_k`, сортировка по убыванию
+- [x] `GET /versions/{id}/export?format=jsonl&split=` — `application/x-ndjson`, NDJSON-стриминг по server-side страницам (весь датасет в память не грузится), порядок воспроизводим
 
 ## Фаза 4 — queries.sql + ML-утилиты
 - [ ] `queries.sql`: (1) записи по версиям/split + доля размеченных; (2) распределение классов (canonical label annotator_a) + конфликтующие; (3) diff v1/v2 по external_key (новые/исчезнувшие/изменённые по content_hash); (4) курсорная пагинация; (5) Top-K cosine с фильтрами (точный vs ANN)
