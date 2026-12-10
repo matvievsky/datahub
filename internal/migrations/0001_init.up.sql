@@ -1,6 +1,6 @@
 -- 0001_init: DataHub initial schema
--- Verified against the constraint smoke suite (23/23 checks: constraints,
--- triggers, HNSW and cursor indexes, published-version immutability).
+-- Verified live during development (23 checks: constraints, triggers,
+-- HNSW and cursor indexes, published-version immutability).
 -- Source: pg_dump --schema-only of the migrated database
 -- (PostgreSQL 18 + pgvector 0.8.x), reordered into dependency order:
 -- extension -> tables -> identity defaults -> indexes -> functions ->

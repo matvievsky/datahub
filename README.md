@@ -9,9 +9,9 @@
 (embedded SQL), Docker Compose. Два бинаря: `datahub-api` (HTTP-сервер) и
 `datahub` (cobra CLI: миграции, импорт, split, bench). Python 3.11+ — только для
 генератора
-датасета и открытых black-box тестов (`tests/`). Redis не используется
-(решение owner: при масштабе ≤100k строк выигрыша нет; статистика — чистые
-SQL-агрегаты, см. [DESIGN.md](DESIGN.md)).
+датасета и открытых black-box тестов (`tests/`). Redis не используется:
+при масштабе ≤100k строк выигрыша в скорости нет, статистика — чистые
+SQL-агрегаты, см. [DESIGN.md](DESIGN.md).
 
 ## Документация проекта
 
@@ -21,9 +21,7 @@ SQL-агрегаты, см. [DESIGN.md](DESIGN.md)).
 | [DATA_QUALITY.md](DATA_QUALITY.md) | Отчёт о качестве данных: sha256 файлов, счётчики, group→split, конфликты меток, покрытость эмбеддингами |
 | [BENCH.md](BENCH.md) | Отчёт нагрузочного тестирования: bulk 10k, ANN Top-10 по 100k, recall@10, HNSW ef_search, фильтрованный ANN |
 | [EXPLAIN.md](EXPLAIN.md) | Планы `EXPLAIN (ANALYZE, BUFFERS)` для пагинации, векторного поиска и агрегаций |
-| [DEMO.md](DEMO.md) | Демо-чеклист, исполненный вживую на одноразовой БД `datahub_demo` |
 | [queries.sql](queries.sql) | 5 аналитических запросов с результатами на dev-БД |
-| [PLAN.md](PLAN.md) | План реализации (исторический документ) |
 
 ## Требования
 
@@ -190,11 +188,12 @@ internal/adapter/postgres/ пул pgx, запуск миграций
 internal/migrations/    embedded SQL (golang-migrate): 0001_init
 internal/integration/   integration + concurrency тесты (datahub_it)
 tests/                  открытые black-box тесты организатора (pytest)
-scripts/                smoke/verify SQL; verify_replay.py (live-прогон bulk_replay через REST)
+scripts/                verify_replay.py (live-прогон bulk_replay через REST)
 data/                   датасет (gitignored; генератор + seed 42)
 docker-compose.yml      db + api (:8000, миграции в entrypoint); профиль test: datahub_test (:8001)
 Makefile                все команды запуска/тестов/бенчей
-queries.sql, EXPLAIN.md, BENCH.md, DATA_QUALITY.md, DESIGN.md, DEMO.md
+generate_datahub_dataset.py  генератор синтетического датасета (запуск из корня репозитория)
+queries.sql, EXPLAIN.md, BENCH.md, DATA_QUALITY.md, DESIGN.md
 ```
 
 ## CLI-справка
@@ -439,7 +438,7 @@ make hooks        # один раз: pre-commit хук, регенерирующ
 наличие всех нужных индексов, качество схемы на уровне исходного SQL, объяснение
 планов `EXPLAIN`, настройки HNSW и реальную производительность на другом
 оборудовании. Эти части проверяются по миграциям, `queries.sql`, `DESIGN.md`,
-`EXPLAIN.md`, `BENCH.md` и демонстрации ([DEMO.md](DEMO.md)).
+`EXPLAIN.md` и `BENCH.md`.
 
 ## Сдача через GitHub
 

@@ -9,7 +9,7 @@
 Хэши вычислены над файлами в `data/` и **совпадают с `data/manifest.json.files_sha256`** (7/7):
 
 | Файл | sha256 |
-|---|---|
+| --- | --- |
 | datasets.json | `fe85e4436a033c5fabc63eb73ed5e7067418eccb61f1838b6885b2b8eb134453` |
 | records.jsonl | `a929cb05d4eff9ce4f5c18eaa163ca2ea4b8828c64b4ad0c47e1920340dba7da` |
 | annotations.jsonl | `7a3030a1459486ddace503524615a8989d87ca8519f4b5e9adb1c6f7dee3955e` |
@@ -21,7 +21,7 @@
 ## 2. Счётчики после импорта (факт в БД)
 
 | Таблица | Всего | v1 (published) | v2 (draft) |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | records | 50000 | 40000 | 10000 |
 | annotations | 35360 | 28290 | 7070 |
 | embeddings | 10000 | 8000 | 2000 |
@@ -39,7 +39,7 @@
 Каждая группа отображена ровно в один split (инвариант `UNIQUE(dataset_id, group_key)`):
 
 | split | групп |
-|---|---|
+| --- | --- |
 | train | 7991 |
 | val | 1002 |
 | test | 1007 |
@@ -74,7 +74,7 @@
 Ожидаемое manifest'ом и фактическое поведение сервиса bulk_upsert:
 
 | Блок | Ожидалось | Факт |
-|---|---|---|
+| --- | --- | --- |
 | 100 identical (тот же external_key+content_hash) | skipped | skipped=100, inserted=0 |
 | 100 new (новые external_key `NEW-*`) | inserted | inserted=100 |
 | 100 conflicting (тот же ключ, иной хэш) | conflict | conflicts=100 → 409 |
@@ -96,4 +96,3 @@
 - Все проверки выполнены на dev-БД (PostgreSQL 18 + pgvector) после `TRUNCATE ... CASCADE`
   и свежего импорта; числа воспроизводимы командой импорта + SQL из раздела 2,
   сценарии раздела 6 — `make verify-replay`.
-- Данные синтетические (генератор в репо); расхождения хэшей между файлом и БД при импорте: 0.

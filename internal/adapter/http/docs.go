@@ -7,7 +7,6 @@ import (
 )
 
 // docsHTML — minimal HTML wrapper: Scalar (CDN) renders the spec served
-// from /openapi.yaml. Dark theme — moon.
 const docsHTML = `<!doctype html>
 <html lang="ru">
 <head>
@@ -25,7 +24,7 @@ const docsHTML = `<!doctype html>
   <script>
     Scalar.createApiReference('#app', {
       url: '/openapi.yaml',
-      theme: 'moon',
+      theme: 'auto',
     })
   </script>
 </body>

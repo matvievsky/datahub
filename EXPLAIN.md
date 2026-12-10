@@ -16,7 +16,7 @@ HNSW — ef_search/recall@K — см. BENCH.md):
 - `ix_embeddings_embedding_hnsw` ON embeddings USING hnsw (embedding vector_cosine_ops)
 - `ix_dataset_versions_key` ON dataset_versions (dataset_id, version_key)
 
-Настройки планировщика не трогали, типы сканирования не отключали: отключение
+Настройки планировщика не изменялись, типы сканирования не отключались: отключение
 типов сканирования «ради красивого плана» замедляет реальные запросы. Все планы ниже — выбор планировщика по умолчанию.
 
 ---
@@ -188,9 +188,9 @@ HNSW — ef_search/recall@K — см. BENCH.md):
   (created_at, id) стабилен: курсор — абсолютная позиция в порядке.
 - Почему в 2b/2c нет индекса: составной индекс начинается с (version_id, split, ...) —
   без равенства по split ORDER BY created_at DESC, id DESC им не обслуживается.
-  Отдельный (version_id, created_at DESC, id DESC) это исправил бы, но минимум индексов
-  осознанный (write amplification); Seq Scan + top-N на 40k строк приемлем (16 мс),
-  на миллионах строк такой индекс добавили бы.
+  Отдельный (version_id, created_at DESC, id DESC) это исправил бы, но число индексов
+  удерживается минимальным (write amplification); Seq Scan + top-N на 40k строк
+  приемлем (16 мс), при миллионах строк содержание такого индекса уже оправдано.
 
 ---
 

@@ -3,7 +3,7 @@ package http
 // Unit test: keyset-pagination cursor encoding.
 // The cursor encodes only the position (created_at, id) — limit and split
 // are not part of it, so the same cursor is valid across pages with
-// different limit/split (PLAN.md edge: "cursor with a foreign limit/split").
+// different limit/split (edge case: "cursor with a foreign limit/split").
 
 import (
 	"encoding/base64"
@@ -74,7 +74,7 @@ func TestDecodeCursorRejectsMalformed(t *testing.T) {
 }
 
 func TestCursorCarriesPositionOnly(t *testing.T) {
-	// PLAN.md edge: the cursor carries no limit/split, so it is valid
+	// Edge case: the cursor carries no limit/split, so it is valid
 	// across pages with different params. Payload is exactly
 	// "<RFC3339Nano>|<id>", no extra fields.
 	ts := time.Date(2026, 12, 9, 12, 0, 0, 500, time.UTC)
