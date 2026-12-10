@@ -130,22 +130,22 @@ erDiagram
 |---|---|---|
 | PK по `id` каждой таблицы | btree | физический идентификатор; tiebreaker курсорной пагинации |
 | `uq_records_version_id_external_key` | btree UNIQUE | арбитр bulk-вставки: `ON CONFLICT (version_id, external_key) DO NOTHING` + post-check хэша; race-safe идемпотентность |
-| `ix_records_version_split_cursor (version_id, split, created_at DESC, id DESC)` | btree составной | точная форма keyset-пагинации `GET /versions/{id}/records?split=&cursor=`: индекс отдаёт порядок `(created_at DESC, id DESC)` без Sort; `id DESC` обязателен как tiebreaker при равных `created_at` (батч-вставка одной меткой времени). EXPLAIN.md §2a: индексный путь; без фильтра split составной индекс не пригоден (нет левого префикса) — EXPLAIN.md §2b |
-| `ix_records_group_key` | btree | выборка/фильтрация записей по `group_key`: record-driven план фильтрованного ANN для малых подмножеств (BENCH.md §9, вариант [B]: 4 строки группы → точный поиск без HNSW), групповая аналитика |
-| `ix_annotations_record_id` | btree | coverage-агрегации: `EXISTS`-проб на запись без fan-out (queries.sql §1, `GET /stats`), поиск аннотаций записи |
+| `ix_records_version_split_cursor (version_id, split, created_at DESC, id DESC)` | btree составной | точная форма keyset-пагинации `GET /versions/{id}/records?split=&cursor=`: индекс отдаёт порядок `(created_at DESC, id DESC)` без Sort; `id DESC` обязателен как tiebreaker при равных `created_at` (батч-вставка одной меткой времени). EXPLAIN.md: индексный путь; без фильтра split составной индекс не пригоден (нет левого префикса) |
+| `ix_records_group_key` | btree | выборка/фильтрация записей по `group_key`: record-driven план фильтрованного ANN для малых подмножеств (BENCH.md, вариант [B]: 4 строки группы → точный поиск без HNSW), групповая аналитика |
+| `ix_annotations_record_id` | btree | coverage-агрегации: `EXISTS`-проб на запись без fan-out (queries.sql, `GET /stats`), поиск аннотаций записи |
 | `ix_dataset_versions_dataset_id` | btree | список версий датасета, джойны stats/импорта по `dataset_id` |
-| `ix_embeddings_embedding_hnsw` | **HNSW `vector_cosine_ops`** | ANN Top-K cosine (`POST /search/similar`, queries.sql §5): граф обхода в порядке расстояния; поведение `ef_search`/`max_scan_tuples` — раздел 6 и BENCH.md §7/§9 |
+| `ix_embeddings_embedding_hnsw` | **HNSW `vector_cosine_ops`** | ANN Top-K cosine (`POST /search/similar`, queries.sql): граф обхода в порядке расстояния; поведение `ef_search`/`max_scan_tuples` — раздел 6 и BENCH.md |
 | UNIQUE-индексы `uq_*` (прочие) | btree UNIQUE | дедупликация + цели `ON CONFLICT DO NOTHING` (аннотации, эмбеддинги, группы, датасеты, версии) |
 
 HNSW-индекс создаётся один раз миграцией (`CREATE INDEX ... USING hnsw
 (embedding vector_cosine_ops)`); opclass cosine выбран под семантику
 `1 - (embedding <=> q)` из контракта поиска. Параметры (`ef_search`,
 `iterative_scan`, `max_scan_tuples`) — session/cluster GUC, не часть схемы;
-замеры — BENCH.md §2, §7.
+замеры — BENCH.md.
 
 ## 4. Транзакции
 
-### bulk_upsert записей (API `records:bulk` и CLI `replay`) — одна транзакция на пакет
+### bulk_upsert записей (API `records:bulk`) — одна транзакция на пакет
 
 1. **Pre-check** существующих ключей версии (чанками по 5000, `external_key = ANY($2::text[])`)
    и классификация: новый ключ → insert; ключ+хэш совпадают → skipped (noop);
@@ -158,7 +158,7 @@ HNSW-индекс создаётся один раз миграцией (`CREATE
    Конфликт, обнаруженный здесь (параллельная вставка того же ключа с другим
    хэшем), → 409.
 6. HTTP-handler коммитит только при отсутствии конфликтов; при любом конфликте
-   `defer tx.Rollback` — **частичных вставок нет** (требование ТЗ §6;
+   `defer tx.Rollback` — **частичных вставок нет** (требование ТЗ;
    подтверждено интеграционным тестом отката конфликтного пакета).
 
 **Гонка (TOCTOU) и арбитр.** Два параллельных пакета с одним ключом и разными
@@ -185,13 +185,12 @@ HNSW-индекс создаётся один раз миграцией (`CREATE
 
 Потоковая обработка по чанкам-транзакциям: records — 5000, annotations — 1000,
 embeddings — 200 на транзакцию; каждый чанк атомарен (конфликтный чанк
-откатывается целиком). Пакет `replay` применяется как единая package-транзакция
-(конфликт → полный откат пакета, сообщение `409 ... package rolled back`).
+откатывается целиком).
 
 ## 5. Стратегия bulk-вставки
 
 - **Потоковый ввод**: `bufio.Scanner` по JSONL (`scanMaxLine = 8 MiB`), весь
-  файл в память не грузится; строка → доменная валидация (§5 ТЗ) → буфер чанка.
+  файл в память не грузится; строка → доменная валидация → буфер чанка.
 - **Multi-row INSERT** с позиционными параметрами, чанки: записи — 2000
   (вставка) / 5000 (проверка хэшей), аннотации — 1000, эмбеддинги — 200
   (вектор передаётся текстовым литералом `[v1,...]` с кастом `::vector`;
@@ -199,16 +198,16 @@ embeddings — 200 на транзакцию; каждый чанк атомар
 - **`ON CONFLICT DO NOTHING` + post-check** вместо `INSERT ... RETURNING`-сверки:
   вставка идемпотентна и race-safe (раздел 4), а хэш-сверка после вставки
   ловит конфликты, возникшие уже после pre-check.
-- **Результат** (BENCH.md §5): bulk 10k записей — p50 441 ms / p95 507 ms
+- **Результат** (BENCH.md): bulk 10k записей — p50 441 ms / p95 507 ms
   (ориентир ТЗ ~5 с).
 
 ## 6. HNSW и ef_search
 
 Индекс: `ix_embeddings_embedding_hnsw USING hnsw (embedding vector_cosine_ops)`.
-Дефолты pgvector (BENCH.md §2): `ef_search=40`, `iterative_scan=strict_order`,
+Дефолты pgvector (BENCH.md): `ef_search=40`, `iterative_scan=strict_order`,
 `max_scan_tuples=20000`.
 
-### ef_search sweep (BENCH.md §7, Top-10 по 100k, 50 запросов)
+### ef_search sweep (BENCH.md, Top-10 по 100k, 50 запросов)
 
 | ef_search | p50 | p95 | recall@10 |
 |---|---|---|---|
@@ -221,9 +220,9 @@ embeddings — 200 на транзакцию; каждый чанк атомар
 и recall (0.38 → 0.84) — классический trade-off ANN. Рекомендация: ef_search
 подбирать под SLA recall (ef≥100 даёт recall ≥0.62 при p95 <9 ms); recall@10
 = 0.524 при дефолтном ef=40 — следствие плотности корпуса (кластер почти
-равных расстояний), а не ошибки индекса (BENCH.md §8).
+равных расстояний), а не ошибки индекса (BENCH.md).
 
-### Фильтрованный ANN: postfilter-семантика (BENCH.md §9)
+### Фильтрованный ANN: postfilter-семантика (BENCH.md)
 
 Форма запроса `ORDER BY embedding <=> q LIMIT K` с фильтрами version/split/
 model: планировщик сохраняет HNSW-план и применяет скалярные фильтры **после**
@@ -304,7 +303,7 @@ cosine-поиска отклоняется»). Проверено открыты
 
 Prefilter (сначала сужать множество, потом ANN) планировщиком не выбирается:
 форма `ORDER BY embedding <=> q LIMIT K` даёт HNSW отдачу порядка бесплатно,
-и пост-фильтр для планировщика дешевле Seq Scan + сортировки (BENCH.md §9).
+и пост-фильтр для планировщика дешевле Seq Scan + сортировки (BENCH.md).
 Цена — possibility <K результатов при сверхселективных фильтрах (бюджет
 `max_scan_tuples`). Осознанный компромисс: для known-селективных фильтров
 (группа) применяется record-driven план с точным поиском по подмножеству;
@@ -316,7 +315,7 @@ Prefilter (сначала сужать множество, потом ANN) пл�
 Решение owner (2026-12-08): в задании Redis опционален; при масштабе ≤100k
 строк выигрыша от кэша нет, а слой инвалидации — линая сложность. Статистика
 (`GET /datasets/{id}/stats`) — чистые SQL-агрегаты (LATERAL + EXISTS, без
-fan-out аннотаций; план — EXPLAIN.md §1). Compose без Redis-сервиса.
+fan-out аннотаций; план — EXPLAIN.md). Compose без Redis-сервиса.
 
 ### Test-профиль — отдельная БД
 

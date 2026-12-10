@@ -89,7 +89,7 @@ type recordKey struct {
 // embeddings JSONL) into the DB. Idempotent: re-running does not grow row
 // counts (existing keys are classified as skipped).
 //
-// Order (spec §6): datasets + versions as draft → records → groups mapping →
+// Order: datasets + versions as draft → records → groups mapping →
 // publishing versions with desired_final_status="published" (v1); the rest
 // stay draft (v2). Files are processed streaming (per line/chunk); the
 // whole file is never loaded into memory.
@@ -213,7 +213,7 @@ func loadKnownGroups(ctx context.Context, pool *pgxpool.Pool, datasetID pgtype.U
 	return out, nil
 }
 
-// importRecords streams records.jsonl, validates rows (§5 of the spec),
+// importRecords streams records.jsonl, validates rows,
 // classifies via RecordBulkUpsert and inserts per version in chunks.
 // A conflict in a package → 409 error (the chunk rolls back entirely).
 func importRecords(ctx context.Context, pool *pgxpool.Pool, datasetID pgtype.UUID, versionIDs map[string]pgtype.UUID,
@@ -403,8 +403,8 @@ func importAnnotations(ctx context.Context, pool *pgxpool.Pool, mapping map[reco
 	return flush()
 }
 
-// importEmbeddings streams embeddings.jsonl, validates (§5 of the spec:
-// 384 dimensions, finite numbers, non-zero vector), resolves the record
+// importEmbeddings streams embeddings.jsonl, validates
+// (384 dimensions, finite numbers, non-zero vector), resolves the record
 // reference and inserts in chunks (idempotent by record_id+model pair).
 func importEmbeddings(ctx context.Context, pool *pgxpool.Pool, mapping map[recordKey]int64,
 	dataDir string, invalid *[]InvalidRow, totals *UpsertCounts) error {
@@ -480,112 +480,4 @@ func formatVector(v []float64) string {
 		parts[i] = strconv.FormatFloat(x, 'f', -1, 64)
 	}
 	return "[" + strings.Join(parts, ",") + "]"
-}
-
-// ReplayFile applies a JSONL records package (each row carries version_key)
-// to versions. Each version is one package in one transaction: any
-// conflict → 409 + full package rollback (no partial inserts).
-// Invalid rows → error before applying.
-func ReplayFile(ctx context.Context, pool *pgxpool.Pool, path string) ([]PackageResult, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("replay: open: %w", err)
-	}
-	defer f.Close()
-	type versionPkg struct {
-		rows []domain.RecordInput
-	}
-	pkgs := make(map[string]*versionPkg)
-	var order []string
-	line := 0
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), scanMaxLine)
-	for sc.Scan() {
-		line++
-		text := strings.TrimSpace(sc.Text())
-		if text == "" {
-			continue
-		}
-		var r domain.RecordInput
-		if err := json.Unmarshal([]byte(text), &r); err != nil {
-			return nil, fmt.Errorf("replay: %s:%d: parse: %w", path, line, err)
-		}
-		p := pkgs[r.VersionKey]
-		if p == nil {
-			p = &versionPkg{}
-			pkgs[r.VersionKey] = p
-			order = append(order, r.VersionKey)
-		}
-		p.rows = append(p.rows, r)
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("replay: scan: %w", err)
-	}
-
-	var results []PackageResult
-	for _, vk := range order {
-		p := pkgs[vk]
-		rows, err := pool.Query(ctx,
-			`SELECT id, dataset_id FROM dataset_versions WHERE version_key = $1`, vk)
-		if err != nil {
-			return nil, fmt.Errorf("replay: resolve version: %w", err)
-		}
-		type verMatch struct {
-			id        pgtype.UUID
-			datasetID pgtype.UUID
-		}
-		var matches []verMatch
-		if err := func() error {
-			defer rows.Close()
-			for rows.Next() {
-				var m verMatch
-				if err := rows.Scan(&m.id, &m.datasetID); err != nil {
-					return err
-				}
-				matches = append(matches, m)
-			}
-			return rows.Err()
-		}(); err != nil {
-			return nil, fmt.Errorf("replay: resolve version: %w", err)
-		}
-		if len(matches) == 0 {
-			return nil, fmt.Errorf("replay: version %q not found", vk)
-		}
-		if len(matches) > 1 {
-			return nil, fmt.Errorf("replay: version_key %q is ambiguous across datasets", vk)
-		}
-		datasetID, versionID := matches[0].datasetID, matches[0].id
-
-		knownGroups, err := loadKnownGroups(ctx, pool, datasetID)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range p.rows {
-			if err := domain.ValidateRecord(r, knownGroups); err != nil {
-				return nil, fmt.Errorf("replay: version %s: record %s: %w", vk, r.ExternalKey, err)
-			}
-			if _, ok := knownGroups[r.GroupKey]; !ok {
-				knownGroups[r.GroupKey] = r.Split
-			}
-		}
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("replay: begin: %w", err)
-		}
-		counts, conflict, err := RecordBulkUpsert(ctx, tx, datasetID, versionID, p.rows)
-		if err != nil {
-			tx.Rollback(ctx)
-			return nil, fmt.Errorf("replay: version %s: %w", vk, err)
-		}
-		if conflict != nil {
-			tx.Rollback(ctx) // 409: package rejected entirely, no partial inserts
-			results = append(results, PackageResult{VersionKey: vk, Counts: conflict.Counts, Conflict: conflict})
-			continue
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return nil, fmt.Errorf("replay: commit: %w", err)
-		}
-		results = append(results, PackageResult{VersionKey: vk, Counts: counts})
-	}
-	return results, nil
 }

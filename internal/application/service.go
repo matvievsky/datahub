@@ -1,4 +1,4 @@
-// Package application holds DataHub application services (Phase 2):
+// Package application holds DataHub application services:
 // bulk_upsert of records, atomic version publishing, and bulk annotation
 // and embedding inserts. Shared by the HTTP API and the CLI importer.
 package application

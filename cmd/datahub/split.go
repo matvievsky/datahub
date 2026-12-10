@@ -18,7 +18,7 @@ import (
 	"github.com/matvievsky/datahub/internal/config"
 )
 
-// splitCmd — spec §9.1: deterministic train/val/test split (80/10/10) by
+// splitCmd — deterministic train/val/test split (80/10/10) by
 // group_key. Each group (incident) lands wholly in exactly one split:
 // no leakage of similar examples between train/val/test. Algorithm —
 // internal/application.AssignSplits (shared with unit tests): fixed

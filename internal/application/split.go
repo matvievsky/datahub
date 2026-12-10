@@ -5,7 +5,7 @@ import (
 	"sort"
 )
 
-// Target shares of the train/val/test splits (spec §9.1: 80/10/10 guideline).
+// Target shares of the train/val/test splits (80/10/10 guideline).
 const (
 	SplitTrainPct = 80
 	SplitValPct   = 10
@@ -28,7 +28,7 @@ type SplitTotals struct {
 }
 
 // AssignSplits distributes group_keys across train/val/test so record
-// counts approach the target 80/10/10 shares (spec §9.1).
+// counts approach the target 80/10/10 shares.
 //
 // Guarantees:
 //   - each group lands wholly in exactly one split — an incident is not

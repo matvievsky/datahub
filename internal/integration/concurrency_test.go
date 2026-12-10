@@ -1,6 +1,6 @@
 package integration
 
-// Phase 6 (PLAN.md "Own tests", concurrency): publish race and parallel
+// Concurrency test: publish race and parallel
 // bulk of one package. No sleep magic — barriers (channel closes) for
 // maximum simultaneity; the final state must be consistent, no deadlocks
 // and no partial state allowed.

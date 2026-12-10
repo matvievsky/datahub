@@ -1,4 +1,4 @@
--- Phase 1 constraint smoke tests (psql, no variables: this psql build skips
+-- Constraint smoke tests (psql, no variables: this psql build skips
 -- :variable interpolation inside quoted strings, so all ids are literals).
 -- UUID layout: dataset=...0001, version v1=...0002, version v2=...0003.
 -- Identity rows are inserted with OVERRIDING SYSTEM VALUE (rec1 -> id 1,

@@ -1,6 +1,6 @@
 package application
 
-// Phase 6 (PLAN.md "Own tests", unit): edge coverage of the largest-
+// Unit test: edge coverage of the largest-
 // remainder method — remainder ties between strata (tie-break by label
 // name ascending) and the case where the remainder winner is the
 // unlabeled stratum (empty key sorts first).

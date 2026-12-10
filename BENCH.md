@@ -1,4 +1,4 @@
-# BENCH.md — Фаза 5: Производительность (DataHub)
+# BENCH.md — Производительность (DataHub)
 
 Дата замеров: 2026-12-09. Инструментарий: подкоманда `datahub bench` (`cmd/datahub/bench.go`,
 pgx v5, те же пул и SQL-формы, что в importer). Запуск: `make bench` (полный прогон) или
@@ -50,7 +50,7 @@ CREATE INDEX ix_embeddings_embedding_hnsw ON public.embeddings USING hnsw (embed
 - Генерация: `python3 generate_datahub_dataset.py --out data/bench --records 100000 --embeddings 100000 --seed 42`
 - Состав: 100 000 записей (v1 published 80 000 / v2 draft 20 000), 100 000 эмбеддингов
   (384 измерения, модель `synthetic-topic-v1`), 70 722 аннотации; seed 42 → воспроизводимо побитово.
-- `data/bench` (~471 MB) не коммитится (добавлен в `.gitignore` в этой фазе); воссоздаётся генератором.
+- `data/bench` (~471 MB) не коммитится (в `.gitignore`); воссоздаётся генератором.
 - Жизненный цикл БД: `make bench-setup` (CREATE DATABASE через trust-сокет + миграции + импорт) →
   `make bench` → `make bench-drop` (DROP DATABASE после замеров). Пересоздание — той же командой `make bench-setup`.
 - DSN подкоманды берётся из env (`BENCH_DATABASE_URL`, выводится в Makefile заменой имени БД в `DATABASE_URL`);

@@ -38,7 +38,7 @@ func writeBadRequest(w http.ResponseWriter, format string, args ...any) {
 	}})
 }
 
-// writeUnprocessable — validation rule violation (§5 of the spec): 422.
+// writeUnprocessable — validation rule violation: 422.
 func writeUnprocessable(w http.ResponseWriter, format string, args ...any) {
 	writeJSON(w, http.StatusUnprocessableEntity, errorBody{Error: errorDetail{
 		Code:    http.StatusUnprocessableEntity,

@@ -1,6 +1,6 @@
 package integration
 
-// Phase 6 (PLAN.md "Own tests", integration): application-layer behaviour on
+// Integration test: application-layer behaviour on
 // a real DB — bulk idempotency, conflicting-package rollback, published
 // immutability, group→split across versions, keyset pagination, export,
 // vector search, re-import.

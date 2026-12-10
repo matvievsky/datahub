@@ -33,7 +33,7 @@ func NewServer(pool *pgxpool.Pool, cfg config.Config, log *slog.Logger) *Server 
 }
 
 // Router builds the chi router with all contract endpoints (README.md,
-// "API contract for automated checks"; spec §10).
+// "API contract for automated checks").
 func (s *Server) Router() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)

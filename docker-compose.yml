@@ -1,9 +1,9 @@
-# DataHub dev stack: PostgreSQL 18 + pgvector and the datahub service itself.
+# DataHub dev stack: PostgreSQL 18 + pgvector and the api service itself.
 # Migrations run inside the container on start (docker/entrypoint.sh:
-# `datahub migrate` then `exec datahub serve`; no-op on an already-migrated DB).
-#   make up        -> full stack (db, datahub); migrations applied at container start
+# `datahub migrate` then `exec datahub-api`; no-op on an already-migrated DB).
+#   make up        -> full stack (db, api); migrations applied at container start
 #   make up-test   -> Makefile creates the datahub_test DB (idempotent), then
-#                     starts the "test" profile (datahub-test on 127.0.0.1:8001)
+#                     starts the "test" profile (api-test on 127.0.0.1:8001)
 #   make import    -> dataset import (host binary, same DSN)
 name: datahub
 
@@ -26,9 +26,8 @@ services:
       timeout: 3s
       retries: 15
 
-  datahub:
+  api:
     build: .
-    command: ["serve"]
     environment:
       DATABASE_URL: postgresql://datahub:datahub@db:5432/datahub
       PORT: "8000"
@@ -49,11 +48,10 @@ services:
   # Disabled by default; default services above come up without this profile.
   # The datahub_test database is created idempotently by the Makefile
   # (make up-test) before this profile starts; migrations run at container
-  # start via the same entrypoint as the datahub service.
+  # start via the same entrypoint as the api service.
   # ---------------------------------------------------------------------------
-  datahub-test:
+  api-test:
     build: .
-    command: ["serve"]
     environment:
       DATABASE_URL: postgresql://datahub:datahub@db:5432/datahub_test
       PORT: "8000"

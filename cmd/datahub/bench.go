@@ -89,7 +89,7 @@ type benchQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// benchCmd — performance benchmarks (Phase 5, TP §13). They run against a
+// benchCmd — performance benchmarks. They run against a
 // throwaway DB (make bench-setup creates datahub_bench and imports the
 // bench dataset); running against the canonical dev DB or the test DB is
 // forbidden (guardBenchDSN).
@@ -101,7 +101,7 @@ func benchCmd(cfg config.Config) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "bench",
 		Short: "Performance benchmarks (bulk ingest, ANN recall, HNSW tuning) on a throwaway DB",
-		Long: `Performance benchmarks (Phase 5).
+		Long: `Performance benchmarks.
 
 Runs against a THROWAWAY database (make bench-setup creates datahub_bench
 and imports the 100k-record bench dataset); refuses to run against the

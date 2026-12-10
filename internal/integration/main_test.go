@@ -1,5 +1,5 @@
 // Package integration holds integration and concurrency tests for the
-// DataHub application layer (phase 6, PLAN.md "Own tests").
+// DataHub application layer.
 //
 // Tests run against a SEPARATE datahub_it database: TestMain takes the admin
 // DSN from env DATAHUB_IT_ADMIN_URL (creates the DB if missing), applies

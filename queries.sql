@@ -1,5 +1,5 @@
 -- ============================================================================
--- queries.sql — DataHub analytical queries (TP §8).
+-- queries.sql — DataHub analytical queries.
 --
 -- Environment: PostgreSQL 18 + pgvector, dev DB `datahub`:
 --   50000 records / 35360 annotations / 10000 embeddings (dim 384);
@@ -116,7 +116,7 @@ ORDER BY v.version_key;
 -- ----------------------------------------------------------------------------
 -- Query 3. Compare versions v1 and v2 by external_key: new / gone /
 -- changed records. Change is detected via the canonical content_hash
--- (SHA-256 of canonical JSON {group_key, split, payload}, TP §5): same
+-- (SHA-256 of canonical JSON {group_key, split, payload}): same
 -- external_key with different content_hash means changed content.
 --
 -- Result (dev DB):
@@ -152,7 +152,7 @@ SELECT
 -- created_at DESC, id DESC; page = LIMIT N, cursor = (created_at, id) of the
 -- last row of the previous page.
 --
--- Why deep OFFSET is a poor fit for large tables (TP §8):
+-- Why deep OFFSET is a poor fit for large tables:
 -- OFFSET N forces the DB to read and discard N rows on EVERY page request —
 -- cost grows linearly with the page number (on the dev DB
 -- OFFSET 39000 LIMIT 100 — seq scan + sort of ~40k rows, ~84 ms,
@@ -211,7 +211,7 @@ LIMIT 100;
 -- index is not used: with a selective filter (v1+train ≈ 64% of the table)
 -- ANN search with post-filter does not guarantee exactly K results, and the
 -- planner considers exact search more predictable (details — EXPLAIN.md;
--- ef_search tuning and recall@K — phase 5, TP §13).
+-- ef_search tuning and recall@K — see BENCH.md).
 --
 -- Result (dev DB), top-10, id|external_key|split|similarity:
 --   50106|EV-0000004|train|1                       (the query vector itself)

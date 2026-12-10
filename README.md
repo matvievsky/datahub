@@ -6,7 +6,9 @@
 потоковым экспортом и векторным поиском (pgvector HNSW).
 
 **Стек:** Go 1.27 + chi v5 + pgx v5, PostgreSQL 18 + pgvector, golang-migrate
-(embedded SQL), Docker Compose, cobra CLI. Python 3.11+ — только для генератора
+(embedded SQL), Docker Compose. Два бинаря: `datahub-api` (HTTP-сервер) и
+`datahub` (cobra CLI: миграции, импорт, split, bench). Python 3.11+ — только для
+генератора
 датасета и открытых black-box тестов (`tests/`). Redis не используется
 (решение owner: при масштабе ≤100k строк выигрыша нет; статистика — чистые
 SQL-агрегаты, см. [DESIGN.md](DESIGN.md)).
@@ -19,14 +21,14 @@ SQL-агрегаты, см. [DESIGN.md](DESIGN.md)).
 | [DATA_QUALITY.md](DATA_QUALITY.md) | Отчёт о качестве данных: sha256 файлов, счётчики, group→split, конфликты меток, покрытость эмбеддингами |
 | [BENCH.md](BENCH.md) | Отчёт нагрузочного тестирования: bulk 10k, ANN Top-10 по 100k, recall@10, HNSW ef_search, фильтрованный ANN |
 | [EXPLAIN.md](EXPLAIN.md) | Планы `EXPLAIN (ANALYZE, BUFFERS)` для пагинации, векторного поиска и агрегаций |
-| [DEMO.md](DEMO.md) | Демо-чеклист ТЗ §15, исполненный вживую на одноразовой БД `datahub_demo` |
-| [queries.sql](queries.sql) | 5 аналитических запросов (ТП §8) с результатами на dev-БД |
-| [PLAN.md](PLAN.md) | План реализации по фазам (исторический документ) |
+| [DEMO.md](DEMO.md) | Демо-чеклист, исполненный вживую на одноразовой БД `datahub_demo` |
+| [queries.sql](queries.sql) | 5 аналитических запросов с результатами на dev-БД |
+| [PLAN.md](PLAN.md) | План реализации (исторический документ) |
 
 ## Требования
 
 - **Docker Desktop** (docker compose v2) — PostgreSQL 18 + pgvector в контейнере;
-- **Go 1.27+** — локальная сборка бинарника `bin/datahub`;
+- **Go 1.27+** — локальная сборка бинарей `bin/datahub` и `bin/datahub-api`;
 - **Python 3.11+** — генератор датасета (только stdlib) и открытые тесты
   (`pytest`, `requests`); в репо есть готовое окружение `.venv`.
 
@@ -50,8 +52,8 @@ make import    # импортировать ./data в БД (идемпотент
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-test.txt   # pytest, requests (генератор — только stdlib)
 
-# Go-бинарь (кросс-проверка локальной сборки; в compose собирается образ сам)
-make build-local        # -> bin/datahub
+# Go-бинари (кросс-проверка локальной сборки; в compose собирается образ сам)
+make build-local        # -> bin/datahub + bin/datahub-api
 ```
 
 Конфигурация — через окружение (см. [.env.example](.env.example) и
@@ -59,8 +61,8 @@ make build-local        # -> bin/datahub
 
 | Переменная | По умолчанию | Назначение |
 |---|---|---|
-| `DATABASE_URL` | `postgresql://datahub:***@127.0.0.1:5432/datahub` | DSN PostgreSQL (pgx) |
-| `PORT` | `8000` | порт HTTP API (`serve`) |
+| `DATABASE_URL` | `postgresql://datahub:datahub@127.0.0.1:5432/datahub` | DSN PostgreSQL (pgx) |
+| `PORT` | `8000` | порт HTTP API (`datahub-api`) |
 | `LOG_LEVEL` | `info` | `debug\|info\|warn\|error` |
 
 Пароль БД нигде в командах не указывается literal-ом: DSN берётся из
@@ -73,7 +75,7 @@ make build-local        # -> bin/datahub
 расширение `vector`, таблицы, identity, индексы, guard-триггеры.
 
 ```bash
-make up               # миграции применяются при старте контейнера datahub (entrypoint: datahub migrate → serve)
+make up               # миграции применяются при старте контейнера datahub (entrypoint: datahub migrate → datahub-api)
 make migrate          # то же вручную: build-local + ./bin/datahub migrate (DSN из DATABASE_URL)
 make migrate-version  # напечатать применённую версию миграции
 make migrate-down     # откатить последний шаг
@@ -107,12 +109,15 @@ python3 generate_datahub_dataset.py --out data/bench --records 100000 --embeddin
 ```bash
 make import                          # = ./bin/datahub import --data ./data (DSN из DATABASE_URL)
 ./bin/datahub import --data ./data   # то же явно
-./bin/datahub replay --file data/bulk_replay.jsonl   # bulk-пакет: идемпотентный повтор / конфликт (409)
+make verify-replay                   # live-прогон bulk_replay.jsonl через REST на тест-стенде :8001
 ```
 
 Импорт идемпотентен: повторный запуск даёт `inserted=0, skipped=<все>`.
 После импорта: v1 — `published` (40000 записей, checksum), v2 — `draft`
 (10000 записей). Отчёты о качестве — [DATA_QUALITY.md](DATA_QUALITY.md).
+Сценарии из `bulk_replay.jsonl` прогоняются через REST-эндпоинт
+`records:bulk` командой `make verify-replay` (hermetic: scratch-датасет на
+тест-стенде, канонические данные не трогаются).
 
 ## Запуск
 
@@ -175,18 +180,19 @@ make import
 ## Структура репозитория
 
 ```text
-cmd/datahub/            cobra CLI: serve, migrate, migrate-version, import, replay, split, sample, bench
+cmd/datahub/            операторский CLI: migrate, migrate-version, import, split, bench
+cmd/datahub-api/        HTTP API server binary (основной процесс контейнера)
 internal/config/        загрузка env-конфигурации
-internal/domain/        канонический хэш, валидация (§5 ТЗ), доменные ошибки
-internal/application/   bulk_upsert, publish, импорт JSONL, sampling, split, replay
+internal/domain/        канонический хэш, валидация, доменные ошибки
+internal/application/   bulk_upsert, publish, импорт JSONL, sampling, split
 internal/adapter/http/  chi-роутер: 14 маршрутов (контракт ниже)
 internal/adapter/postgres/ пул pgx, запуск миграций
 internal/migrations/    embedded SQL (golang-migrate): 0001_init
 internal/integration/   integration + concurrency тесты (datahub_it)
 tests/                  открытые black-box тесты организатора (pytest)
-scripts/                smoke/verify SQL фазы 1
+scripts/                smoke/verify SQL; verify_replay.py (live-прогон bulk_replay через REST)
 data/                   датасет (gitignored; генератор + seed 42)
-docker-compose.yml      db + datahub (:8000, миграции в entrypoint); профиль test: datahub_test (:8001)
+docker-compose.yml      db + api (:8000, миграции в entrypoint); профиль test: datahub_test (:8001)
 Makefile                все команды запуска/тестов/бенчей
 queries.sql, EXPLAIN.md, BENCH.md, DATA_QUALITY.md, DESIGN.md, DEMO.md
 ```
@@ -194,18 +200,17 @@ queries.sql, EXPLAIN.md, BENCH.md, DATA_QUALITY.md, DESIGN.md, DEMO.md
 ## CLI-справка
 
 ```bash
-./bin/datahub serve              # HTTP API (PORT, DATABASE_URL)
+./bin/datahub-api                # HTTP API server (PORT, DATABASE_URL)
 ./bin/datahub migrate [--down]   # миграции
 ./bin/datahub migrate-version    # применённая версия миграции
 ./bin/datahub import --data DIR  # импорт каталога JSONL (идемпотентный)
-./bin/datahub replay --file F    # bulk-пакет записей (идемпотентность/конфликт)
 ./bin/datahub split --seed 42    # детерминированный train/val/test 80/10/10 по group_key (CSV)
-./bin/datahub sample --version v1 --strategy stratified --n 100 --seed 42   # воспроизводимая выборка (CSV)
 ./bin/datahub bench [bulk|ann|hnsw|filtered]   # нагрузочные замеры (см. BENCH.md; guard отклоняет dev/test БД)
 ```
 
-`split` и `sample` детерминированы: два запуска при одинаковых seed/параметрах
-дают идентичный результат (проверено юнит-тестами и end-to-end sha256).
+`split` детерминирован: два запуска при одинаковом seed дают идентичный
+результат (проверено юнит-тестами и end-to-end sha256). Выборка — через
+REST `GET /versions/{id}/sample` (random/stratified, детерминирован по seed).
 
 ## Контракт API для автоматических проверок
 

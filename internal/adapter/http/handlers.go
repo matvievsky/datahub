@@ -346,7 +346,7 @@ func (s *Server) handleRecordsBulk(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"inserted": 0, "skipped": 0, "conflicts": []any{}})
 		return
 	}
-	// §5 validation before write: canonical content_hash, split, payload.text,
+	// Domain validation before write: canonical content_hash, split, payload.text,
 	// group_key → one split invariant over known groups mappings.
 	knownGroups, err := application.LoadKnownGroups(r.Context(), s.pool, ref.DatasetID)
 	if err != nil {
@@ -489,7 +489,7 @@ func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 
 // handleEmbeddingsBulk — POST /versions/{id}/embeddings:bulk: bulk vector load
 // via application.EmbeddingBulkInsert (idempotent on the
-// (record_id, embedding_model) pair); §5 validation: 384 finite numbers, non-zero.
+// (record_id, embedding_model) pair); validation: 384 finite numbers, non-zero.
 func (s *Server) handleEmbeddingsBulk(w http.ResponseWriter, r *http.Request) {
 	ref, err := s.resolveVersion(r.Context(), chi.URLParam(r, "versionID"))
 	if err != nil {

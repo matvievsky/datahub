@@ -210,7 +210,7 @@ type invalidWrapper struct {
 
 // TestValidateInvalidExamples — all 9 examples from
 // testdata/invalid_examples.jsonl (copy of data/invalid_examples.jsonl)
-// must be rejected by validation (§5 of the spec) with code 422.
+// must be rejected by validation with code 422.
 func TestValidateInvalidExamples(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "invalid_examples.jsonl"))
 	if err != nil {
@@ -298,7 +298,7 @@ func TestValidateRecordValid(t *testing.T) {
 	}
 }
 
-// TestValidateBoundaries — boundary rules of §5 of the spec.
+// TestValidateBoundaries — validation boundary rules.
 func TestValidateBoundaries(t *testing.T) {
 	payload := json.RawMessage(`{"text":"x"}`)
 	h, err := ContentHash("g1", "train", payload)

@@ -1,12 +1,12 @@
-# DEMO.md — демонстрационный чеклист (ТЕСТОВОЕ ЗАДАНИЕ.md §15)
+# DEMO.md — демонстрационный чеклист
 
-Все шаги §15 исполнены **вживую** на одноразовой БД `datahub_demo`
+Все шаги чек-листа исполнены **вживую** на одноразовой БД `datahub_demo`
 (создана через trust-сокет `docker compose exec db psql`, отделена от dev-БД
 `datahub` и test-БД `datahub_test`). HTTP-шаги выполнялись против временного
 инстанса сервиса на порту **8002** с DSN на `datahub_demo`:
 
 ```bash
-DATABASE_URL="postgres://datahub@localhost:5432/datahub_demo?sslmode=disable" PORT=8002 ./bin/datahub serve &
+DATABASE_URL="postgres://datahub@localhost:5432/datahub_demo?sslmode=disable" PORT=8002 ./bin/datahub-api &
 ```
 
 Dev-сервис (:8000) и test-сервис (:8001) в демо не участвовали и не трогались.
@@ -160,7 +160,7 @@ POST /versions/<v2-id>/records:bulk  {external_key: "EV-DEMO-SPLIT-002", group_k
 HTTP 200 {"conflicts":[],"inserted":1,"skipped":0}
 ```
 
-Гарантия §5 ТЗ: группа (инцидент) не «размазывается» между train/val/test на
+Гарантия: группа (инцидент) не «размазывается» между train/val/test на
 разных версиях — утечка таргета между сплитами исключена на уровне записи.
 
 ## Шаг 6. Результаты SQL-агрегаций, пагинации и потокового экспорта
@@ -263,7 +263,7 @@ version/split (postfilter через Nested Loop по `pk_records`) примен
 ранжирования — postfilter-семантика, гарантированная контрактом. Хиты все в
 shared buffers (disk-free), 73 мс на 10k векторов. Сводка по ef_search и
 recall (0.38→0.84 при ef 10→400) — в BENCH.md; выбор планировщиком HNSW+
-postfilter против seq scan разобран в EXPLAIN.md §9.
+postfilter против seq scan разобран в EXPLAIN.md.
 
 ## Шаг 8. Запуск открытых pytest-проверок
 
@@ -280,7 +280,7 @@ DATAHUB_BASE_URL=http://127.0.0.1:8001 .venv/bin/pytest -q
 
 Собственные тесты (юнит, интеграционные против `datahub_it`, concurrency,
 детерминизм split/sample) — `go test ./...` и `make test-int`; сводка в
-README и PLAN.md (фаза 6).
+README и PLAN.md.
 
 ## Уборка
 

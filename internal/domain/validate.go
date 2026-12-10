@@ -84,7 +84,7 @@ type EmbeddingInput struct {
 	Vector         []float64 `json:"vector"`
 }
 
-// ValidateRecord checks a record against §5 of the spec:
+// ValidateRecord checks a record against the validation rules:
 // required fields, split from {train,val,test}, payload — a JSON object
 // with a non-empty text field, content_hash — a valid SHA-256 of the
 // canonical JSON {group_key, split, payload}, plus the
@@ -131,8 +131,8 @@ func ValidateRecord(r RecordInput, knownGroups map[string]string) error {
 }
 
 // ValidateAnnotation checks an annotation: required key fields,
-// valid JSON value and confidence in [0, 1] (§5 of the spec,
-// CHECK constraint ck_annotations_confidence).
+// valid JSON value and confidence in [0, 1]
+// (CHECK constraint ck_annotations_confidence).
 func ValidateAnnotation(a AnnotationInput) error {
 	if strings.TrimSpace(a.AnnotationKey) == "" {
 		return ValidationError("annotation: annotation_key is required")
@@ -165,8 +165,8 @@ func ValidateAnnotation(a AnnotationInput) error {
 }
 
 // ValidateEmbedding checks an embedding: exactly 384 dimensions,
-// all components finite, zero vector rejected (§5 of the spec;
-// CHECK constraint ck_embeddings_dims and the finite-numbers requirement).
+// all components finite, zero vector rejected
+// (CHECK constraint ck_embeddings_dims and the finite-numbers requirement).
 func ValidateEmbedding(e EmbeddingInput) error {
 	if strings.TrimSpace(e.ExternalKey) == "" {
 		return ValidationError("embedding: external_key is required")

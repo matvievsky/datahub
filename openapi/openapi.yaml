@@ -350,7 +350,7 @@ paths:
                 $ref: '#/components/schemas/errorBody'
   /versions/{versionID}/embeddings{bulk}:
     post:
-      summary: 'handleEmbeddingsBulk — POST /versions/{id}/embeddings:bulk: bulk vector load via application.EmbeddingBulkInsert (idempotent on the (record_id, embedding_model) pair); §5 validation: 384 finite numbers, non-zero.'
+      summary: 'handleEmbeddingsBulk — POST /versions/{id}/embeddings:bulk: bulk vector load via application.EmbeddingBulkInsert (idempotent on the (record_id, embedding_model) pair); validation: 384 finite numbers, non-zero.'
       operationId: postVersionsByVersionIDEmbeddingsBulk
       parameters:
         - name: versionID

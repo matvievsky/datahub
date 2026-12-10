@@ -1,4 +1,4 @@
--- Phase 1 schema verification (read-only)
+-- Schema verification (read-only)
 \echo '=== EXTENSIONS ==='
 SELECT extname FROM pg_extension WHERE extname = 'vector';
 

@@ -1,6 +1,6 @@
 package domain
 
-// Phase 6 (PLAN.md "Own tests", unit): extra coverage of canonical hashing
+// Unit test: extra coverage of canonical hashing
 // — key-order independence (CanonicalJSON sorts keys), non-ASCII preserved
 // (ensure_ascii=False), hash sensitivity to group/split/payload and
 // NaN/Inf rejection (allow_nan=False analogue).

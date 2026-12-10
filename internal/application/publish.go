@@ -98,7 +98,7 @@ func loadVersionState(ctx context.Context, tx pgx.Tx, versionID pgtype.UUID) (Ve
 	return st, nil
 }
 
-// checkPublishInvariants — pre-publish checks (§7 of the spec):
+// checkPublishInvariants — pre-publish checks:
 //  1. group_key → one split: every version record matches the canonical
 //     groups table mapping (UNIQUE(dataset_id, group_key)); a mismatch or
 //     a missing groups row is an invariant violation.

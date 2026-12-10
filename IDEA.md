@@ -1,6 +1,6 @@
 # DataHub — сводка исходного замысла
 
-> План реализации фаз 0–7 полностью выполнен; чек-лист устарел и сжат в конспект.
+> План реализации полностью выполнен; чек-лист устарел и сжат в конспект.
 > Полная история решений — в git; текущее состояние проекта — в README.md и DESIGN.md.
 
 **Замысел.** Take-home проект: backend-хранилище ML-датасетов — записи, аннотации,
@@ -9,12 +9,12 @@
 
 **Стек (решение owner, 2026-12-08).** Go 1.27 + chi v5 + pgx v5; PostgreSQL 18 + pgvector;
 golang-migrate (embedded SQL); Docker Compose; cobra CLI (`serve`, `migrate`,
-`migrate-version`, `import`, `bench`, `split`, `sample`, `replay`); Python — только
+`migrate-version`, `import`, `bench`, `split`); Python — только
 открытые black-box pytest и генератор данных. Clean-архитектура: `cmd/datahub` +
 `internal/{config, domain, application, adapter/{http, postgres}, migrations}`.
 Redis изначально допускался как опция — в итоге **не используется** (решение owner).
 
-**Фазы 0–7 (все выполнены).**
+**Разделы плана (все выполнены).**
 0. Репо, скелет cmd/internal, compose, `GET /health`.
 1. Модель данных: 5 таблиц (`datasets`, `dataset_versions`, `records`, `annotations`,
    `embeddings`), unique/FK/CHECK-ограничения, индексы под курсорную пагинацию и ANN
@@ -46,9 +46,13 @@ Redis изначально допускался как опция — в ито�
 5. Курсорная пагинация при равных `created_at` (батч-вставка): keyset
    `(created_at DESC, id DESC)`, id обязателен как tiebreaker.
 6. Байтовое точное соответствие canonical JSON: сортировка ключей, `ensure_ascii=False`,
-   разделители без пробелов — иначе ложные конфликты при replay.
+   разделители без пробелов — иначе ложные конфликты при повторной загрузке.
 
 **Статус.** Публичное репо github.com/matvievsky/datahub. Frozen-основа сдачи — `a8d8735`;
 поверх неё: OpenAPI-контракт (генерация apispec, `/docs`, `/openapi.yaml`), упрощение
 compose до `db` + `datahub` (+ test-профиль) с migrate-on-start, pre-commit хук
-регенерации спеки. Проект функционально завершён; далее — только инженерная гигиена.
+регенерации спеки, переименование проекта в `datahub`, срезка demo-команд CLI
+(`sample`, `replay`) — сценарии bulk_replay проверяются через REST (`make verify-replay`),
+и разделение на два бинаря: `datahub-api` (HTTP-сервер) и `datahub` (операторский
+CLI: миграции, импорт, split, bench).
+Проект функционально завершён; далее — только инженерная гигиена.

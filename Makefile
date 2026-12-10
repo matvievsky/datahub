@@ -9,11 +9,11 @@ BASE_URL     ?= http://127.0.0.1:8000
 export DATABASE_URL
 
 .PHONY: up up-test down restart logs build build-local migrate migrate-down migrate-version \
-        serve run import test test-api test-all test-int test-int-drop bench bench-setup bench-drop tidy fmt vet spec spec-check hooks clean data
+        serve run import test test-api test-all test-int test-int-drop bench bench-setup bench-drop tidy fmt vet spec spec-check hooks clean data verify-replay
 
 ## Infrastructure -----------------------------------------------------------
 
-up:               ## Build and start the full stack (db, datahub); migrations run at container start
+up:               ## Build and start the full stack (db, api); migrations run at container start
 	$(COMPOSE) up --build -d
 
 up-test:          ## Build and start the stack plus the "test" profile (creates datahub_test, test API on :8001)
@@ -27,13 +27,14 @@ down:             ## Stop the stack (keeps the DB volume)
 restart: down up
 
 logs:             ## Tail datahub logs
-	$(COMPOSE) logs -f datahub
+	$(COMPOSE) logs -f api
 
 build:            ## Build the datahub image
 	$(COMPOSE) build
 
-build-local:      ## Cross-check local binary build
+build-local:      ## Build both local binaries (datahub CLI + datahub-api server)
 	go build -o bin/datahub ./cmd/datahub
+	go build -o bin/datahub-api ./cmd/datahub-api
 
 ## Database -----------------------------------------------------------------
 
@@ -53,12 +54,12 @@ migrate-version:  ## Print applied migration version
 
 serve:            ## Run the API in the foreground (dev, host DSN)
 	$(MAKE) build-local
-	./bin/datahub serve
+	./bin/datahub-api
 
 run: migrate      ## Migrate + serve
 	$(MAKE) serve
 
-import:           ## Import the dataset from $(DATA) (Phase 2)
+import:           ## Import the dataset from $(DATA)
 	$(MAKE) build-local
 	./bin/datahub import --data $(DATA)
 
@@ -75,6 +76,12 @@ test-api:         ## Public black-box API tests (needs: make up-test)
 
 test-all:         ## Full public suite (data + api) against the test profile on :8001
 	DATAHUB_BASE_URL=http://127.0.0.1:8001 .venv/bin/pytest -q
+
+verify-replay:    ## Live bulk_replay.jsonl acceptance run via REST (mixed→409+rollback, identical→skip, conflict→409, new→insert)
+	$(MAKE) up-test
+	@test -x .venv/bin/python || { echo "missing .venv: python3 -m venv .venv && .venv/bin/pip install requests"; exit 1; }
+	@test -f $(DATA)/bulk_replay.jsonl || { echo "missing $(DATA)/bulk_replay.jsonl: run make data first"; exit 1; }
+	DATAHUB_BASE_URL=http://127.0.0.1:8001 DATA_DIR=$(DATA) .venv/bin/python scripts/verify_replay.py
 
 IT_DB              ?= datahub_it
 # Integration-test DSNs are derived from DATABASE_URL (database name swapped);
@@ -95,14 +102,14 @@ BENCH_DATA         ?= ./data/bench
 # are never hardcoded here.
 BENCH_DATABASE_URL ?= $(DATABASE_URL:5432/datahub=5432/$(BENCH_DB))
 
-bench-setup:      ## Create + migrate + import the throwaway bench DB $(BENCH_DB) (Phase 5)
+bench-setup:      ## Create + migrate + import the throwaway bench DB $(BENCH_DB)
 	$(MAKE) build-local
 	@$(COMPOSE) exec -T db psql -U datahub -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$(BENCH_DB)'" | grep -q 1 || $(COMPOSE) exec -T db psql -U datahub -d postgres -c 'CREATE DATABASE $(BENCH_DB)'
 	DATABASE_URL=$(BENCH_DATABASE_URL) ./bin/datahub migrate
 	@test -f $(BENCH_DATA)/records.jsonl || { echo "missing $(BENCH_DATA)/records.jsonl — generate it first:"; echo "  python3 generate_datahub_dataset.py --out $(BENCH_DATA) --records 100000 --embeddings 100000 --seed 42"; exit 1; }
 	DATABASE_URL=$(BENCH_DATABASE_URL) ./bin/datahub import --data $(BENCH_DATA)
 
-bench:            ## Performance benchmarks (Phase 5) against $(BENCH_DB) — see BENCH.md
+bench:            ## Performance benchmarks against $(BENCH_DB) — see BENCH.md
 	$(MAKE) build-local
 	DATABASE_URL=$(BENCH_DATABASE_URL) ./bin/datahub bench
 

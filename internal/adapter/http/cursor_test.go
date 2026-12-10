@@ -1,6 +1,6 @@
 package http
 
-// Phase 6 (PLAN.md "Own tests", unit): keyset-pagination cursor encoding.
+// Unit test: keyset-pagination cursor encoding.
 // The cursor encodes only the position (created_at, id) — limit and split
 // are not part of it, so the same cursor is valid across pages with
 // different limit/split (PLAN.md edge: "cursor with a foreign limit/split").

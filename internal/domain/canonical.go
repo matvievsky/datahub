@@ -1,5 +1,5 @@
 // Package domain holds DataHub domain logic: canonical record hashing and
-// validation rules for imported data (Phase 2).
+// validation rules for imported data.
 package domain
 
 import (
