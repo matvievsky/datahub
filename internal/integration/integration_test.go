@@ -360,8 +360,13 @@ func TestGroupSplitFirstWriterWins(t *testing.T) {
 		t.Errorf("v2 status = %q, want draft", v2status)
 	}
 
-	// Fix the record (G1 → train) — publish passes.
-	if _, err := pool.Exec(ctx, `UPDATE records SET split = 'train' WHERE version_id = $1 AND external_key = 'k3'`, v2); err != nil {
+	// The split is part of the content hash. Repair both in the draft.
+	hash, err := domain.ContentHash(bad.GroupKey, "train", bad.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE records SET split = 'train', content_hash = $2
+		WHERE version_id = $1 AND external_key = 'k3'`, v2, hash); err != nil {
 		t.Fatalf("fix record: %v", err)
 	}
 	st, err := application.PublishVersion(ctx, pool, v2)

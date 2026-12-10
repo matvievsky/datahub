@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -63,6 +64,9 @@ func (s *Service) CreateVersion(ctx context.Context, datasetID string, input Ver
 	}
 	if input.VersionNumber < 1 {
 		return CreatedVersion{}, domain.ValidationError("version_number must be >= 1")
+	}
+	if input.VersionNumber > math.MaxInt32 {
+		return CreatedVersion{}, domain.ValidationError("version_number must be <= %d", math.MaxInt32)
 	}
 	version := CreatedVersion{DatasetID: datasetID}
 	err := s.pool.QueryRow(ctx,

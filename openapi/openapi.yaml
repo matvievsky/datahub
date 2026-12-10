@@ -4,7 +4,7 @@ info:
   description: |-
     Backend for ML datasets: datasets and versions, bulk record and embedding import, annotations, publishing, checksums, random/stratified sampling, NDJSON export and Top-K cosine vector search.
     The spec is generated from Go code by apispec (`make spec`); the source of truth is internal/adapter/http, and the HTTP contract for automated checks is documented in README.md. Errors use the {"error": {code, message, details}} envelope; statuses computed at runtime (mapError in respond.go) are documented as `default` with an errorBody body.
-  version: 0.1.0
+  version: 0.1.1
 servers:
   - url: http://127.0.0.1:8000
     description: Local run (docker compose, make up / make run)

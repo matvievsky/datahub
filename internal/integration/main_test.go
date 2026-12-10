@@ -328,7 +328,10 @@ func newVersion(t *testing.T, datasetID pgtype.UUID, key string, number int) pgt
 // (domain.ContentHash — same algorithm as the importer and HTTP adapter).
 func makeRecord(t *testing.T, versionKey, externalKey, groupKey, split, text string) domain.RecordInput {
 	t.Helper()
-	payload := json.RawMessage(fmt.Sprintf(`{"text":%q}`, text))
+	payload, err := json.Marshal(map[string]string{"text": text})
+	if err != nil {
+		t.Fatal(err)
+	}
 	h, err := domain.ContentHash(groupKey, split, payload)
 	if err != nil {
 		t.Fatalf("content hash for %s: %v", externalKey, err)

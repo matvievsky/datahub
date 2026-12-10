@@ -15,7 +15,7 @@ import (
 	"github.com/matvievsky/datahub/internal/config"
 )
 
-const version = "0.1.0"
+const version = "0.1.1"
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))

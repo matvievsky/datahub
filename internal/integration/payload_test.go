@@ -76,8 +76,9 @@ func TestExportedNumericPayloadCanBeReimported(t *testing.T) {
 	if _, err := pool.Exec(ctx, "UPDATE records SET legacy_payload=true WHERE id=$1", id); err != nil {
 		t.Fatal(err)
 	}
-	published, err := application.PublishVersion(ctx, pool, target)
-	if err != nil {
+	// This version was published before source documents were introduced.
+	if _, err := pool.Exec(ctx, `UPDATE dataset_versions SET status='published', published_at=now(),
+		record_count=1, version_checksum=$2 WHERE id=$1`, target, wantSum); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO record_payload_sources(record_id,content_hash,document) VALUES ($1,$2,'{}')`, id, hash); err == nil {
@@ -101,8 +102,77 @@ func TestExportedNumericPayloadCanBeReimported(t *testing.T) {
 		t.Fatalf("restored export differs: %s (%v)", restored, err)
 	}
 	retry, err := application.PublishVersion(ctx, pool, target)
-	if err != nil || retry.VersionChecksum != published.VersionChecksum {
+	if err != nil || retry.VersionChecksum != wantSum {
 		t.Fatalf("published checksum after replay: %v, %v", retry, err)
+	}
+}
+
+func TestPublishChecksStoredRecordContent(t *testing.T) {
+	pool := requireIT(t)
+	resetDB(t)
+	ctx := t.Context()
+	ds := newDataset(t, "publish-stored-content")
+	server := apiServer(t, pool)
+	input := domain.RecordInput{
+		ExternalKey: "incident", GroupKey: "group", Split: "train",
+		Payload: json.RawMessage(`{"text":"incident","measurement":-0.0}`),
+	}
+	hash, err := domain.ContentHash(input.GroupKey, input.Split, input.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.ContentHash = hash
+	if _, err := pool.Exec(ctx, "INSERT INTO groups(dataset_id,group_key,split) VALUES($1,$2,$3)", ds, input.GroupKey, input.Split); err != nil {
+		t.Fatal(err)
+	}
+	for i, tc := range []struct {
+		name       string
+		legacy     bool
+		storedHash string
+		wantError  string
+	}{
+		{"missing numeric source", true, strings.ToUpper(hash), "re-import"},
+		{"incorrect stored hash", false, strings.Repeat("0", 64), "content_hash mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newVersion(t, ds, tc.name, i+1)
+			url := server.URL + "/versions/" + uuidString(v)
+			// A legacy record has only JSONB, which loses the sign of -0.0.
+			if _, err := pool.Exec(ctx, `INSERT INTO records(version_id,external_key,group_key,split,payload,content_hash,legacy_payload)
+				VALUES($1,$2,$3,$4,$5::jsonb,$6,$7)`, v, input.ExternalKey, input.GroupKey, input.Split, input.Payload, tc.storedHash, tc.legacy); err != nil {
+				t.Fatal(err)
+			}
+			resp, body := doPost(t, url+":publish", nil)
+			if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(body), tc.wantError) {
+				t.Fatalf("publish: %s %s", resp.Status, body)
+			}
+			if countRows(t, pool, `SELECT count(*) FROM dataset_versions v JOIN records r ON r.version_id=v.id
+				WHERE v.id=$1 AND v.status='draft' AND v.published_at IS NULL AND v.record_count IS NULL
+				  AND v.version_checksum IS NULL AND r.content_hash=$2`, v, tc.storedHash) != 1 {
+				t.Fatal("failed publication changed the draft or its record hash")
+			}
+			if !tc.legacy {
+				return
+			}
+			resp, body = doPost(t, url+"/records:bulk", map[string]any{"records": []domain.RecordInput{input}})
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("re-import: %s %s", resp.Status, body)
+			}
+			resp, body = doPost(t, url+":publish", nil)
+			var state application.VersionState
+			wantSum := fmt.Sprintf("%x", sha256.Sum256([]byte(input.ExternalKey+"|"+hash+"\n")))
+			if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &state) != nil || state.Status != "published" || state.RecordCount != 1 || state.VersionChecksum != wantSum {
+				t.Fatalf("publish after re-import: %s %s", resp.Status, body)
+			}
+			resp, body = doGet(t, url+"/export")
+			var row domain.RecordInput
+			if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &row) != nil || row.ContentHash != hash {
+				t.Fatalf("export after publication: %s %s", resp.Status, body)
+			}
+			if got, err := domain.ContentHash(row.GroupKey, row.Split, row.Payload); err != nil || got != hash {
+				t.Fatalf("exported numeric payload changed: %s (%v)", body, err)
+			}
+		})
 	}
 }
 

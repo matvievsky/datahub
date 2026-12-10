@@ -3,12 +3,14 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -197,5 +199,8 @@ func insertRecordsChunk(ctx context.Context, tx pgx.Tx, versionID pgtype.UUID, r
 		args = append(args, versionID, rows[i].ExternalKey, rows[i].GroupKey, rows[i].Split, string(rows[i].Payload), strings.ToLower(rows[i].ContentHash))
 	}
 	_, err := tx.Exec(ctx, b.String(), args...)
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "22P05" { // untranslatable_character
+		return domain.ValidationError("record payload contains a character that cannot be stored in PostgreSQL JSONB")
+	}
 	return err
 }

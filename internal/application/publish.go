@@ -160,32 +160,36 @@ func normalizeDraftHashes(ctx context.Context, tx pgx.Tx, versionID pgtype.UUID)
 	return err
 }
 
-// versionChecksum — record_count and version_checksum: sha256-hex over
-// "external_key|content_hash\n" lines sorted by external_key
-// (COLLATE "C" — deterministic byte order, reproducible in Python).
+// versionChecksum verifies the payload that would be exported for each record
+// before including its external_key|content_hash line in the version checksum.
 func versionChecksum(ctx context.Context, tx pgx.Tx, versionID pgtype.UUID) (int64, string, error) {
-	rows, err := tx.Query(ctx,
-		`SELECT external_key, content_hash FROM records WHERE version_id = $1 ORDER BY external_key COLLATE "C"`, versionID)
+	rows, err := tx.Query(ctx, `
+		SELECT external_key, group_key, split, payload, content_hash, needs_payload_check
+		FROM readable_records WHERE version_id = $1 ORDER BY external_key COLLATE "C"`, versionID)
 	if err != nil {
 		return 0, "", fmt.Errorf("publish: checksum query: %w", err)
 	}
 	h := sha256.New()
 	var count int64
-	if err := func() error {
-		defer rows.Close()
-		for rows.Next() {
-			var ek, ch string
-			if err := rows.Scan(&ek, &ch); err != nil {
-				return err
-			}
-			h.Write([]byte(ek))
-			h.Write([]byte("|"))
-			h.Write([]byte(ch))
-			h.Write([]byte("\n"))
-			count++
+	var key, group, split, storedHash string
+	var payload []byte
+	var needsSourceCheck bool
+	_, err = pgx.ForEachRow(rows, []any{&key, &group, &split, &payload, &storedHash, &needsSourceCheck}, func() error {
+		hash, err := domain.ContentHash(group, split, payload)
+		if err != nil {
+			return domain.ValidationError("record %q: cannot compute content_hash: %v", key, err)
 		}
-		return rows.Err()
-	}(); err != nil {
+		if hash != storedHash {
+			if needsSourceCheck {
+				return domain.ValidationError("record %q needs its original JSON payload; re-import the source dataset before publishing", key)
+			}
+			return domain.ValidationError("record %q: content_hash mismatch: stored %s, computed %s", key, storedHash, hash)
+		}
+		fmt.Fprintf(h, "%s|%s\n", key, hash)
+		count++
+		return nil
+	})
+	if err != nil {
 		return 0, "", fmt.Errorf("publish: checksum rows: %w", err)
 	}
 	return count, hex.EncodeToString(h.Sum(nil)), nil
