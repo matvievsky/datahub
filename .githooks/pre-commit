@@ -1,24 +1,11 @@
 #!/bin/sh
-# pre-commit: regenerate the OpenAPI spec when a commit touches Go sources.
-#
-# Strict mode: if apispec fails, the hook exits non-zero and git blocks the
-# commit. Rationale: `go run ...@v0.5.12` works offline from a warm GOMODCACHE
-# (after the first `make spec`), so a failure means a genuinely broken state;
-# a stale spec in the commit is worse than a blocked commit.
-# Emergency exit: git commit --no-verify.
-# Requires go/make in PATH (terminal commits; GUI clients may lack them).
-
 set -e
 
-# Fast path: the spec depends only on Go sources and the manifest.
-staged=$(git diff --cached --name-only -- '*.go' go.mod go.sum)
-if [ -z "$staged" ]; then
+if git diff --cached --quiet -- '*.go' go.mod go.sum Makefile openapi/apispec.yaml openapi/chi-actions.yq; then
   exit 0
 fi
 
 make spec
-
-# Re-stage the regenerated spec so the commit stays consistent.
 if ! git diff --quiet -- openapi/openapi.yaml; then
   git add openapi/openapi.yaml
   echo "pre-commit: openapi/openapi.yaml regenerated and re-staged"

@@ -13,6 +13,12 @@ import (
 	"github.com/matvievsky/datahub/internal/domain"
 )
 
+// sampleItem — a sample record; canonical_label is required for stratified.
+type sampleItem struct {
+	recordItem
+	CanonicalLabel *string `json:"canonical_label"`
+}
+
 // handleSample — GET /versions/{id}/sample?split=&n=&strategy=&seed=:
 // random or stratified sample. Stratification by canonical label
 // (annotator_a), largest-remainder quotas, ties broken by label name.

@@ -1,0 +1,13 @@
+# apispec interprets chi's literal action suffixes as path parameters.
+[
+  "/versions/{versionID}/records:bulk",
+  "/versions/{versionID}/embeddings:bulk",
+  "/versions/{versionID}:publish"
+][] as $path ireduce (.;
+  ($path | split(":")) as $parts |
+  $parts[1] as $verb |
+  ($parts[0] + "{" + $verb + "}") as $generated |
+  .paths[$path] = ((.paths[$generated] // .paths[$path]) | select(.post) // error("missing POST " + $path)) |
+  del(.paths[$generated]) |
+  del(.paths[$path].post.parameters[] | select(.in == "path" and .name == $verb))
+) | .paths |= sort_keys(.)

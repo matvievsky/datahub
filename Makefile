@@ -124,20 +124,20 @@ bench-drop: build-local   ## Drop the marked benchmark database
 
 ## OpenAPI --------------------------------------------------------------------
 
-# Run the pinned generator with the project's Go toolchain.
 SPEC_OUT ?= openapi/openapi.yaml
 spec:               ## Regenerate openapi/openapi.yaml from Go code (apispec)
 	@set -e; dir=$$(mktemp -d "$$(dirname "$(SPEC_OUT)")/.apispec.XXXXXX"); \
 	trap 'rm -rf "$$dir"' EXIT; \
-	GOFLAGS="$${GOFLAGS:+$$GOFLAGS }-tags=datahub_specgen" go run github.com/ehabterra/apispec/cmd/apispec@v0.5.12 -d . --config openapi/apispec.yaml -o "$$dir/raw.yaml" --strict; \
-	go run scripts/openapi_paths.go "$$dir/raw.yaml" > "$$dir/openapi.yaml"; \
+	GOFLAGS="$${GOFLAGS:+$$GOFLAGS }-tags=datahub_specgen" go run github.com/ehabterra/apispec/cmd/apispec@v0.5.12 -d . --config openapi/apispec.yaml -o "$$dir/openapi.yaml" --strict; \
+	go run github.com/mikefarah/yq/v4@v4.54.1 -i --from-file openapi/chi-actions.yq "$$dir/openapi.yaml"; \
 	mv "$$dir/openapi.yaml" "$(SPEC_OUT)"
 
 spec-check:         ## Regenerate to a temp file and diff; non-zero exit on drift
 	@set -e; dir=$$(mktemp -d); \
 	trap 'rm -rf "$$dir"' EXIT; \
 	$(MAKE) spec SPEC_OUT="$$dir/openapi.yaml"; \
-	if ! diff -u openapi/openapi.yaml "$$dir/openapi.yaml"; then echo "openapi/openapi.yaml drifted from code — run: make spec"; exit 1; fi
+	diff -u openapi/openapi.yaml "$$dir/openapi.yaml"
+	go test ./internal/adapter/http -run '^TestOpenAPISpecRoute$$' -count=1
 
 hooks:              ## One-time: core.hooksPath -> .githooks (pre-commit regenerates the spec)
 	git config core.hooksPath .githooks

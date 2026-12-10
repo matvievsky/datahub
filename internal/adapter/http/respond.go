@@ -46,6 +46,8 @@ func writeUnprocessable(w http.ResponseWriter, format string, args ...any) {
 	}})
 }
 
+func (s *Server) writeErr(w http.ResponseWriter, err error) { writeError(w, s.log, err) }
+
 // writeError maps an error to an HTTP code per the contract:
 // domain AppError carries a code (422/409/404); PostgreSQL errors map
 // by SQLSTATE (uniqueness → 409, CHECK/FK/NOT NULL → 422, broken uuid → 400,
