@@ -56,7 +56,7 @@ func (s *Server) resolveVersion(ctx context.Context, idStr string) (versionRef, 
 // handleCreateVersion — POST /datasets/{id}/versions: create a draft version (201).
 func (s *Server) handleCreateVersion(w http.ResponseWriter, r *http.Request) {
 	datasetID := chi.URLParam(r, "datasetID")
-	if _, err := s.datasetStatus(r.Context(), datasetID); err != nil {
+	if _, err := application.DatasetStatus(r.Context(), s.pool, datasetID); err != nil {
 		s.writeErr(w, err)
 		return
 	}
@@ -102,7 +102,7 @@ func (s *Server) handleCreateVersion(w http.ResponseWriter, r *http.Request) {
 // versions with an optional status filter.
 func (s *Server) handleListVersions(w http.ResponseWriter, r *http.Request) {
 	datasetID := chi.URLParam(r, "datasetID")
-	if _, err := s.datasetStatus(r.Context(), datasetID); err != nil {
+	if _, err := application.DatasetStatus(r.Context(), s.pool, datasetID); err != nil {
 		s.writeErr(w, err)
 		return
 	}

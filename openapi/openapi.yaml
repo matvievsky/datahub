@@ -70,16 +70,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  dataset_id:
-                    type: string
-                  dataset_status:
-                    type: string
-                  versions:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/statsVersion'
+                $ref: '#/components/schemas/DatasetStats'
         default:
           description: Status code could not be determined
           content:
@@ -645,6 +636,17 @@ components:
           description: Status is active (the default) or archived, independently of version status.
         task_type:
           type: string
+    DatasetStats:
+      type: object
+      properties:
+        dataset_id:
+          type: string
+        dataset_status:
+          type: string
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/statsVersion'
     EmbeddingInput:
       type: object
       description: EmbeddingInput — an embedding from the JSONL stream.
