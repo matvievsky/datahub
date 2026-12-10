@@ -20,7 +20,6 @@ RUN apk add --no-cache ca-certificates tzdata \
     && addgroup -S app && adduser -S app -G app
 COPY --from=build /out/datahub /usr/local/bin/datahub
 COPY --from=build /out/datahub-api /usr/local/bin/datahub-api
-COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 USER app
 EXPOSE 8000
-ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+ENTRYPOINT ["/bin/sh", "-c", "datahub migrate && exec datahub-api"]

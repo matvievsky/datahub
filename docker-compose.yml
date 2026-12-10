@@ -1,6 +1,5 @@
 # DataHub dev stack: PostgreSQL 18 + pgvector and the api service itself.
-# Migrations run inside the container on start (docker/entrypoint.sh:
-# `datahub migrate` then `exec datahub-api`; no-op on an already-migrated DB).
+# The image applies pending migrations before starting the API.
 #   make up        -> full stack (db, api); migrations applied at container start
 #   make up-test   -> Makefile creates the datahub_test DB (idempotent), then
 #                     starts the "test" profile (api-test on 127.0.0.1:8001)
