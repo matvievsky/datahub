@@ -1,5 +1,5 @@
-// Package domain содержит доменную логику DataHub: канонический хэш
-// записей и правила валидации импортируемых данных (Фаза 2).
+// Package domain holds DataHub domain logic: canonical record hashing and
+// validation rules for imported data (Phase 2).
 package domain
 
 import (
@@ -15,9 +15,8 @@ import (
 	"strings"
 )
 
-// ParseJSON декодирует произвольный JSON, сохраняя числовые литералы
-// (json.Number), как это делает Python json.loads. Возвращает ошибку,
-// если после значения идут лишние данные.
+// ParseJSON decodes arbitrary JSON preserving numeric literals (json.Number),
+// like Python json.loads. Errors if trailing data follows the value.
 func ParseJSON(raw []byte) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -31,13 +30,14 @@ func ParseJSON(raw []byte) (any, error) {
 	return v, nil
 }
 
-// ContentHash вычисляет канонический content_hash записи: SHA-256 (hex)
-// от канонического JSON объекта {group_key, split, payload}.
-// Канонический JSON побайтово эквивалентен Python:
+// ContentHash computes the canonical record content_hash: SHA-256 (hex) of
+// the canonical JSON object {group_key, split, payload}.
+// The canonical JSON is byte-equivalent to Python:
 //
-//	json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+//	sorted keys; separators (",", ":"); ensure_ascii=False;
+//	numbers as in Python repr (see CanonicalJSON).
 //
-// (эталон: tests/helpers.py, функция content_hash).
+// Reference: tests/helpers.py, content_hash function.
 func ContentHash(groupKey, split string, payloadRaw json.RawMessage) (string, error) {
 	payload, err := ParseJSON(payloadRaw)
 	if err != nil {
@@ -51,12 +51,11 @@ func ContentHash(groupKey, split string, payloadRaw json.RawMessage) (string, er
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// CanonicalJSON сериализует значение в канонический JSON:
-// ключи объектов отсортированы лексикографически, разделители —
-// запятая и двоеточие без пробелов, non-ASCII символы не экранируются,
-// числа печатаются так же, как в Python (целые — без изменений через
-// произвольную точность, float — краткая round-trip форма repr).
-// NaN/Inf запрещены (аналог allow_nan=False).
+// CanonicalJSON serializes a value to canonical JSON: object keys sorted
+// lexicographically, separators are comma and colon without spaces,
+// non-ASCII characters are not escaped, numbers print like Python
+// (ints unchanged via arbitrary precision, floats — shortest round-trip
+// repr form). NaN/Inf are rejected (allow_nan=False analogue).
 func CanonicalJSON(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := writeCanonical(&buf, v); err != nil {
@@ -126,10 +125,9 @@ func writeCanonical(buf *bytes.Buffer, v any) error {
 	return nil
 }
 
-// writeCanonicalNumber печатает число, воспроизводя Python:
-// целые литералы (без '.' и 'e/E') нормализуются через big.Int
-// (произвольная точность, "-0" → "0"), остальные трактуются как float
-// и печатаются repr-совместимо.
+// writeCanonicalNumber prints a number reproducing Python: integer literals
+// (no '.' and no 'e/E') normalize via big.Int (arbitrary precision,
+// "-0" → "0"), the rest are treated as float and print repr-compatible.
 func writeCanonicalNumber(buf *bytes.Buffer, lit string) error {
 	if isPythonIntLiteral(lit) {
 		n, ok := new(big.Int).SetString(lit, 10)
@@ -151,8 +149,8 @@ func writeCanonicalNumber(buf *bytes.Buffer, lit string) error {
 	return nil
 }
 
-// isPythonIntLiteral — литерал целого в синтаксисе JSON (знак + цифры,
-// без '.' и экспоненты): Python json.loads трактует его как int.
+// isPythonIntLiteral — an integer literal in JSON syntax (sign + digits,
+// no '.' and no exponent): Python json.loads treats it as int.
 func isPythonIntLiteral(lit string) bool {
 	s := strings.TrimPrefix(lit, "-")
 	if s == "" {
@@ -166,9 +164,9 @@ func isPythonIntLiteral(lit string) bool {
 	return true
 }
 
-// formatPythonFloat печатает float64 так же, как Python repr():
-// краткая round-trip форма; scientific-нотация при exponent < -4
-// или >= 16; целые значения в фиксированной форме получают суффикс ".0"
+// formatPythonFloat prints float64 like Python repr(): shortest round-trip
+// form; scientific notation when exponent < -4 or >= 16; whole values in
+// fixed notation get a ".0" suffix
 // (repr(100.0) == "100.0", repr(1e16) == "1e+16").
 func formatPythonFloat(f float64) (string, error) {
 	if math.IsNaN(f) || math.IsInf(f, 0) {
@@ -189,8 +187,8 @@ func formatPythonFloat(f float64) (string, error) {
 		return "", fmt.Errorf("canonical json: bad exponent in %q: %w", sci, err)
 	}
 	if exp < -4 || exp >= 16 {
-		// Научная нотация: формат Go 'e' совпадает с Python
-		// ("1e+16", "1.5e-05": знак и минимум две цифры экспоненты).
+		// Scientific notation: Go's 'e' format matches Python
+		// ("1e+16", "1.5e-05": sign and at least two exponent digits).
 		if neg {
 			return "-" + sci, nil
 		}
@@ -200,7 +198,7 @@ func formatPythonFloat(f float64) (string, error) {
 	if neg {
 		b.WriteByte('-')
 	}
-	point := exp + 1 // количество цифр до десятичной точки
+	point := exp + 1 // number of digits before the decimal point
 	switch {
 	case point <= 0:
 		b.WriteString("0.")
@@ -218,10 +216,10 @@ func formatPythonFloat(f float64) (string, error) {
 	return b.String(), nil
 }
 
-// writeJSONString печатает строку с экранированием как Python
-// json.dumps(ensure_ascii=False): кавычки и обратный слэш, короткие
-// escape-последовательности для управляющих символов < 0x20
-// (\b \f \n \r \t, остальные — \u00XX), non-ASCII символы — как есть.
+// writeJSONString prints a string escaped like Python
+// json.dumps(ensure_ascii=False): quotes and backslash, short
+// escape sequences for control chars < 0x20
+// (\b \f \n \r \t, others — \u00XX), non-ASCII as-is.
 func writeJSONString(buf *bytes.Buffer, s string) {
 	buf.WriteByte('"')
 	for _, r := range s {

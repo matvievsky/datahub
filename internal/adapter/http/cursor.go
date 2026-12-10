@@ -8,25 +8,25 @@ import (
 	"time"
 )
 
-// Курсорная пагинация GET /versions/{id}/records: keyset-курсор — base64url
-// (RawURLEncoding, без паддинга) от строки "<created_at RFC3339Nano>|<id>".
+// Keyset pagination for GET /versions/{id}/records: the cursor is base64url
+// (RawURLEncoding, no padding) of "<created_at RFC3339Nano>|<id>".
 //
-// Курсор кодирует только позицию (created_at, id): limit и split в него не
-// входят, поэтому один и тот же курсор валиден между страницами с разными
-// limit/split. Пара (created_at, id) — tie-breaker для записей, вставленных
-// одним батчем (одинаковый created_at).
+// The cursor encodes only the position (created_at, id): limit and split are
+// not part of it, so the same cursor is valid across pages with different
+// limit/split. The (created_at, id) pair is the tie-breaker for records
+// inserted in one batch (identical created_at).
 //
-// Функции экспортированы, чтобы интеграционные тесты (internal/integration)
-// обходили страницы в том же формате, что и HTTP-адаптер.
+// Exported so integration tests (internal/integration) walk pages in the
+// same format as the HTTP adapter.
 
-// EncodeCursor кодирует keyset-курсор позиции записи (createdAt, id).
+// EncodeCursor encodes a keyset cursor for a record position (createdAt, id).
 func EncodeCursor(createdAt time.Time, id int64) string {
 	return base64.RawURLEncoding.EncodeToString(
 		[]byte(createdAt.Format(time.RFC3339Nano) + "|" + strconv.FormatInt(id, 10)))
 }
 
-// DecodeCursor декодирует keyset-курсор. Ошибка: пустая строка, битый
-// base64, неверное число частей, невалидная дата или невалидный id.
+// DecodeCursor decodes a keyset cursor. Errors: empty string, broken
+// base64, wrong part count, invalid date or invalid id.
 func DecodeCursor(s string) (time.Time, int64, error) {
 	if s == "" {
 		return time.Time{}, 0, fmt.Errorf("cursor: empty string")

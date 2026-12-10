@@ -11,7 +11,7 @@ import (
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/matvievsky/polygon/internal/migrations"
+	"github.com/matvievsky/datahub/internal/migrations"
 )
 
 // Migrate applies migrations with golang-migrate: Up() to head, or Step(-1)

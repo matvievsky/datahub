@@ -1,2 +1,2 @@
-# Генератор использует только стандартную библиотеку Python 3.11+.
-# Устанавливать дополнительные пакеты не требуется.
+# The generator uses only the Python 3.11+ standard library.
+# No additional packages need to be installed.

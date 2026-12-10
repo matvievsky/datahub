@@ -1,16 +1,16 @@
 #!/bin/sh
-# pre-commit: регенерация OpenAPI-спеки, когда в коммите есть Go-исходники.
+# pre-commit: regenerate the OpenAPI spec when a commit touches Go sources.
 #
-# Строгий режим: если apispec не отработал, хук выходит с ненулевым кодом и
-# git блокирует коммит. Обоснование: `go run ...@v0.5.12` офлайн работает из
-# тёплого GOMODCACHE (после первого `make spec`), поэтому сбой означает
-# реально сломанное состояние; протухшая спека в коммите хуже блокировки.
-# Аварийный выход: git commit --no-verify.
-# Требует go/make в PATH (коммиты из терминала; GUI-клиенты могут их не иметь).
+# Strict mode: if apispec fails, the hook exits non-zero and git blocks the
+# commit. Rationale: `go run ...@v0.5.12` works offline from a warm GOMODCACHE
+# (after the first `make spec`), so a failure means a genuinely broken state;
+# a stale spec in the commit is worse than a blocked commit.
+# Emergency exit: git commit --no-verify.
+# Requires go/make in PATH (terminal commits; GUI clients may lack them).
 
 set -e
 
-# Быстрый путь: спека зависит только от Go-исходников и манифеста.
+# Fast path: the spec depends only on Go sources and the manifest.
 staged=$(git diff --cached --name-only -- '*.go' go.mod go.sum)
 if [ -z "$staged" ]; then
   exit 0
@@ -18,8 +18,8 @@ fi
 
 make spec
 
-# Пере-стейдж regenerated-спеки, чтобы коммит остался согласованным.
+# Re-stage the regenerated spec so the commit stays consistent.
 if ! git diff --quiet -- openapi/openapi.yaml; then
   git add openapi/openapi.yaml
-  echo "pre-commit: openapi/openapi.yaml регенерирована и пере-стейджена"
+  echo "pre-commit: openapi/openapi.yaml regenerated and re-staged"
 fi

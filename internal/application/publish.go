@@ -10,10 +10,10 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/matvievsky/polygon/internal/domain"
+	"github.com/matvievsky/datahub/internal/domain"
 )
 
-// VersionState — состояние версии (для ответа publish и идемпотентного повтора).
+// VersionState — version state (for the publish response and idempotent retries).
 type VersionState struct {
 	VersionKey      string             `json:"version_key"`
 	Status          string             `json:"status"`
@@ -22,22 +22,21 @@ type VersionState struct {
 	PublishedAt     pgtype.Timestamptz `json:"published_at"`
 }
 
-// PublishVersion атомарно публикует draft-версию (общий сервис API и CLI):
-//
-//   - в одной транзакции: проверка инвариантов (group_key → один split;
-//     ссылки аннотаций и эмбеддингов указывают на существующие записи),
-//     расчёт record_count и version_checksum (sha256-hex по строкам
-//     "external_key|content_hash\n", отсортированным по external_key)
-//     и условный UPDATE ... SET status='published' WHERE status='draft';
-//   - rowcount == 0 (версия уже опубликована) → идемпотентный повтор:
-//     возвращается текущее состояние без ошибки;
-//   - нарушенный инвариант → ошибка 422, версия не публикуется.
+// PublishVersion atomically publishes a draft version (shared by API and CLI):
+//   - in one transaction: invariant checks (group_key → one split;
+//     annotation and embedding references point to existing records),
+//     record_count and version_checksum computation (sha256-hex over
+//     "external_key|content_hash\n" lines sorted by external_key),
+//     and a conditional UPDATE ... SET status='published' WHERE status='draft';
+//   - rowcount == 0 (version already published) → idempotent retry:
+//     current state is returned without error;
+//   - violated invariant → 422 error, the version is not published.
 func PublishVersion(ctx context.Context, pool *pgxpool.Pool, versionID pgtype.UUID) (VersionState, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return VersionState{}, fmt.Errorf("publish: begin: %w", err)
 	}
-	defer tx.Rollback(ctx) // no-op после Commit
+	defer tx.Rollback(ctx) // no-op after Commit
 
 	st, err := loadVersionState(ctx, tx, versionID)
 	if err != nil {
@@ -45,9 +44,9 @@ func PublishVersion(ctx context.Context, pool *pgxpool.Pool, versionID pgtype.UU
 	}
 	switch st.Status {
 	case "published":
-		return st, nil // идемпотентный повтор: уже опубликована
+		return st, nil // idempotent retry: already published
 	case "draft":
-		// ок, публикуем
+		// ok, publishing
 	default:
 		return VersionState{}, &domain.AppError{Code: domain.CodeConflict,
 			Message: fmt.Sprintf("version %s in status %q cannot be published", st.VersionKey, st.Status)}
@@ -68,12 +67,12 @@ func PublishVersion(ctx context.Context, pool *pgxpool.Pool, versionID pgtype.UU
 		return VersionState{}, fmt.Errorf("publish: update: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		// Конкурентная публикация между чтением и UPDATE: перечитать состояние.
+		// Concurrent publish between read and UPDATE: re-read the state.
 		st2, err := loadVersionState(ctx, tx, versionID)
 		if err != nil {
 			return VersionState{}, err
 		}
-		return st2, nil // идемпотентный повтор
+		return st2, nil // idempotent retry
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return VersionState{}, fmt.Errorf("publish: commit: %w", err)
@@ -99,13 +98,13 @@ func loadVersionState(ctx context.Context, tx pgx.Tx, versionID pgtype.UUID) (Ve
 	return st, nil
 }
 
-// checkPublishInvariants — проверки перед публикацией (§7 ТЗ):
-//  1. group_key → один split: каждая запись версии совпадает с каноническим
-//     отображением таблицы groups (UNIQUE(dataset_id, group_key));
-//     расхождение или отсутствие строки groups — нарушение инварианта.
-//  2. Ссылки аннотаций и эмбеддингов указывают на существующие записи
-//     (защита от «висячих» ссылок; FK в схеме это гарантирует, но проверка
-//     делает нарушение видимым на уровне публикации).
+// checkPublishInvariants — pre-publish checks (§7 of the spec):
+//  1. group_key → one split: every version record matches the canonical
+//     groups table mapping (UNIQUE(dataset_id, group_key)); a mismatch or
+//     a missing groups row is an invariant violation.
+//  2. Annotation and embedding references point to existing records
+//     (guards against dangling references; FKs guarantee this in the
+//     schema, but the check makes violations visible at publish level).
 func checkPublishInvariants(ctx context.Context, tx pgx.Tx, versionID pgtype.UUID) error {
 	var mismatched int
 	err := tx.QueryRow(ctx, `
@@ -135,9 +134,9 @@ func checkPublishInvariants(ctx context.Context, tx pgx.Tx, versionID pgtype.UUI
 	return nil
 }
 
-// versionChecksum — record_count и version_checksum: sha256-hex по строкам
-// "external_key|content_hash\n", отсортированным по external_key
-// (COLLATE "C" — детерминированный байтовый порядок, воспроизводимый Python).
+// versionChecksum — record_count and version_checksum: sha256-hex over
+// "external_key|content_hash\n" lines sorted by external_key
+// (COLLATE "C" — deterministic byte order, reproducible in Python).
 func versionChecksum(ctx context.Context, tx pgx.Tx, versionID pgtype.UUID) (int64, string, error) {
 	rows, err := tx.Query(ctx,
 		`SELECT external_key, content_hash FROM records WHERE version_id = $1 ORDER BY external_key COLLATE "C"`, versionID)

@@ -10,10 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/matvievsky/polygon/internal/domain"
+	"github.com/matvievsky/datahub/internal/domain"
 )
 
-// errorBody — конверт ошибки ответа (README.md, раздел «Ошибки»).
+// errorBody — the error envelope of a response (README.md, "Errors").
 type errorBody struct {
 	Error errorDetail `json:"error"`
 }
@@ -30,7 +30,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// writeBadRequest — некорректный запрос (битый JSON, параметр запроса): 400.
+// writeBadRequest — malformed request (broken JSON, query param): 400.
 func writeBadRequest(w http.ResponseWriter, format string, args ...any) {
 	writeJSON(w, http.StatusBadRequest, errorBody{Error: errorDetail{
 		Code:    http.StatusBadRequest,
@@ -38,7 +38,7 @@ func writeBadRequest(w http.ResponseWriter, format string, args ...any) {
 	}})
 }
 
-// writeUnprocessable — нарушение правил валидации (§5 ТЗ): 422.
+// writeUnprocessable — validation rule violation (§5 of the spec): 422.
 func writeUnprocessable(w http.ResponseWriter, format string, args ...any) {
 	writeJSON(w, http.StatusUnprocessableEntity, errorBody{Error: errorDetail{
 		Code:    http.StatusUnprocessableEntity,
@@ -46,10 +46,10 @@ func writeUnprocessable(w http.ResponseWriter, format string, args ...any) {
 	}})
 }
 
-// writeError маппит ошибку в HTTP-код по контракту:
-// доменная AppError несёт код (422/409/404); ошибки PostgreSQL маппятся
-// по SQLSTATE (уникальность → 409, CHECK/FK/NOT NULL → 422, битый uuid → 400,
-// триггер неизменяемости → 409); прочее → 500.
+// writeError maps an error to an HTTP code per the contract:
+// domain AppError carries a code (422/409/404); PostgreSQL errors map
+// by SQLSTATE (uniqueness → 409, CHECK/FK/NOT NULL → 422, broken uuid → 400,
+// immutability trigger → 409); anything else → 500.
 func writeError(w http.ResponseWriter, log *slog.Logger, err error) {
 	code, message, details := mapError(err)
 	if code >= http.StatusInternalServerError {
@@ -66,13 +66,13 @@ func mapError(err error) (int, string, []string) {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		switch pgErr.Code {
-		case "23505": // unique_violation — конфликт ключей
+		case "23505": // unique_violation — key conflict
 			return http.StatusConflict, pgErr.Message, nil
-		case "23503", "23514", "23502": // FK / CHECK / NOT NULL — некорректные данные
+		case "23503", "23514", "23502": // FK / CHECK / NOT NULL — invalid data
 			return http.StatusUnprocessableEntity, pgErr.Message, nil
-		case "22P02": // invalid_text_representation — некорректный идентификатор
+		case "22P02": // invalid_text_representation — malformed identifier
 			return http.StatusBadRequest, "invalid identifier format", nil
-		case "P0001": // raise_exception — триггеры (неизменяемость опубликованной версии)
+		case "P0001": // raise_exception — triggers (published-version immutability)
 			return http.StatusConflict, pgErr.Message, nil
 		default:
 			return http.StatusInternalServerError, "internal server error", nil

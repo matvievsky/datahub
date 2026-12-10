@@ -48,8 +48,8 @@ def test_bulk_upload_is_idempotent_and_external_key_is_version_scoped(api, works
     assert repeated.json().get("inserted") == 0
     assert repeated.json().get("skipped") == 1
 
-    # Один external_key разрешён в другой версии; group_key здесь другой,
-    # поэтому проверка не смешивается с правилом единого split для группы.
+    # The same external_key is allowed in another version; group_key differs here,
+    # so this check does not mix with the single-split-per-group rule.
     other_version_record = make_record("same-external-key", "group-v2")
     second_version = bulk(api, v2, [other_version_record])
     assert second_version.status_code == 200, second_version.text[:1000]
@@ -65,13 +65,13 @@ def test_bulk_conflict_rolls_back_entire_batch(api, workspace):
     new_record = make_record("must-not-be-inserted", "group-new")
     response = bulk(api, version_id, [changed, new_record])
     assert response.status_code == 409, (
-        "Пакет с конфликтом должен завершаться HTTP 409, "
-        f"получено {response.status_code}: {response.text[:1000]}"
+        "A conflicting package must end with HTTP 409, "
+        f"got {response.status_code}: {response.text[:1000]}"
     )
 
     stored = get_all_records(api, version_id)
     keys = {item["external_key"] for item in stored}
-    assert keys == {"already-there"}, "При конфликте часть пакета была записана — транзакция не атомарна"
+    assert keys == {"already-there"}, "Part of the package was written on conflict — the transaction is not atomic"
 
 
 def test_published_version_rejects_new_records_and_annotations(api, workspace):
@@ -84,7 +84,7 @@ def test_published_version_rejects_new_records_and_annotations(api, workspace):
     assert publish.json().get("status") == "published"
 
     add_record = bulk(api, version_id, [make_record("after-publish", "after-publish-group")])
-    assert add_record.status_code in (409, 423), "Опубликованная версия должна быть защищена от записи"
+    assert add_record.status_code in (409, 423), "A published version must be protected from writes"
 
     add_annotation = api.post(
         f"/records/{record_id}/annotations",
@@ -96,7 +96,7 @@ def test_published_version_rejects_new_records_and_annotations(api, workspace):
             "confidence": 0.9,
         },
     )
-    assert add_annotation.status_code in (409, 423), "Нельзя добавлять аннотации в опубликованную версию"
+    assert add_annotation.status_code in (409, 423), "Annotations must not be added to a published version"
 
 
 def test_cursor_pagination_returns_all_records_without_duplicates(api, workspace):
@@ -107,5 +107,5 @@ def test_cursor_pagination_returns_all_records_without_duplicates(api, workspace
     received = get_all_records(api, version_id, split="train", limit=3)
     keys = [item["external_key"] for item in received]
     assert len(keys) == 7
-    assert len(set(keys)) == 7, "Курсорная пагинация вернула дубликаты или пропустила границу страницы"
+    assert len(set(keys)) == 7, "Cursor pagination returned duplicates or skipped a page boundary"
 

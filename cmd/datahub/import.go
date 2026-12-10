@@ -7,13 +7,13 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/matvievsky/polygon/internal/adapter/postgres"
-	"github.com/matvievsky/polygon/internal/application"
-	"github.com/matvievsky/polygon/internal/config"
+	"github.com/matvievsky/datahub/internal/adapter/postgres"
+	"github.com/matvievsky/datahub/internal/application"
+	"github.com/matvievsky/datahub/internal/config"
 )
 
-// importCmd — CLI-импортёр JSONL-файлов датасета (Фаза 2, ТЗ §6).
-// DSN берётся из конфигурации (environment), не из аргументов команды.
+// importCmd — CLI importer of dataset JSONL files (Phase 2, spec §6).
+// The DSN comes from configuration (environment), not command arguments.
 func importCmd(cfg config.Config) *cobra.Command {
 	var dataDir string
 	cmd := &cobra.Command{
@@ -66,9 +66,9 @@ func printImportReport(r *application.ImportReport) {
 	}
 }
 
-// replayCmd — применение JSONL-пакета записей (bulk replay): идемпотентный
-// повтор (identical → skipped), новые ключи (→ inserted) и конфликты
-// (→ 409 + полный откат пакета). Демонстрация сценариев ТЗ §6.
+// replayCmd — applying a JSONL records package (bulk replay): idempotent
+// retry (identical → skipped), new keys (→ inserted) and conflicts
+// (→ 409 + full package rollback). Demonstrates the §6 scenarios.
 func replayCmd(cfg config.Config) *cobra.Command {
 	var file string
 	cmd := &cobra.Command{

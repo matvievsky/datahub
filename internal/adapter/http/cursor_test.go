@@ -1,10 +1,9 @@
 package http
 
-// Фаза 6 (PLAN.md «Собственные тесты», unit): кодирование курсоров
-// keyset-пагинации. Курсор кодирует только позицию (created_at, id) —
-// limit и split в него не входят, поэтому один и тот же курсор валиден
-// между страницами с разными limit/split (edge из PLAN.md: «курсор с
-// чужим limit/split»).
+// Phase 6 (PLAN.md "Own tests", unit): keyset-pagination cursor encoding.
+// The cursor encodes only the position (created_at, id) — limit and split
+// are not part of it, so the same cursor is valid across pages with
+// different limit/split (PLAN.md edge: "cursor with a foreign limit/split").
 
 import (
 	"encoding/base64"
@@ -39,8 +38,8 @@ func TestEncodeDecodeCursorRoundTrip(t *testing.T) {
 			if id != c.id {
 				t.Errorf("id = %d, want %d", id, c.id)
 			}
-			// Повторное кодирование из декодированных значений побайтово
-			// идентично (стабильность курсора между страницами).
+			// Re-encoding from the decoded values is byte-identical
+			// (cursor stability across pages).
 			if got := EncodeCursor(ts, id); got != enc {
 				t.Errorf("re-encode = %q, want %q", got, enc)
 			}
@@ -75,9 +74,9 @@ func TestDecodeCursorRejectsMalformed(t *testing.T) {
 }
 
 func TestCursorCarriesPositionOnly(t *testing.T) {
-	// Edge из PLAN.md: курсор не содержит limit/split, поэтому валиден
-	// между страницами с разными параметрами. Payload — ровно
-	// "<RFC3339Nano>|<id>", без лишних полей.
+	// PLAN.md edge: the cursor carries no limit/split, so it is valid
+	// across pages with different params. Payload is exactly
+	// "<RFC3339Nano>|<id>", no extra fields.
 	ts := time.Date(2026, 12, 9, 12, 0, 0, 500, time.UTC)
 	enc := EncodeCursor(ts, 777)
 	raw, err := base64.RawURLEncoding.DecodeString(enc)

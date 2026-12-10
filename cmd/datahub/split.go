@@ -13,21 +13,21 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 
-	"github.com/matvievsky/polygon/internal/adapter/postgres"
-	"github.com/matvievsky/polygon/internal/application"
-	"github.com/matvievsky/polygon/internal/config"
+	"github.com/matvievsky/datahub/internal/adapter/postgres"
+	"github.com/matvievsky/datahub/internal/application"
+	"github.com/matvievsky/datahub/internal/config"
 )
 
-// splitCmd — ТЗ §9.1: детерминированный раздел train/val/test (80/10/10) по
-// group_key. Каждая группа (инцидент) целиком попадает ровно в одну выборку:
-// между train/val/test нет утечки похожих примеров. Алгоритм —
-// internal/application.AssignSplits (общий с юнит-тестами): фиксированный
-// seed, стабильный порядок обхода ключей групп. Два запуска с одинаковым
-// входом и seed дают байт-идентичный результат (проверено сравнением sha256).
+// splitCmd — spec §9.1: deterministic train/val/test split (80/10/10) by
+// group_key. Each group (incident) lands wholly in exactly one split:
+// no leakage of similar examples between train/val/test. Algorithm —
+// internal/application.AssignSplits (shared with unit tests): fixed
+// seed, stable group-key iteration order. Two runs with the same
+// input and seed give a byte-identical result (verified via sha256).
 //
-// Выход: CSV group_key,split,records — ключи групп отсортированы лексикографически
-// (стабильный порядок вывода); итоги по выборкам — в stderr, чтобы stdout
-// оставался чистым CSV. --out — файл, иначе stdout.
+// Output: CSV group_key,split,records — group keys sorted lexicographically
+// (stable output order); per-split totals — to stderr, so stdout
+// stays clean CSV. --out — file, otherwise stdout.
 func splitCmd(cfg config.Config) *cobra.Command {
 	var (
 		seed int64
@@ -35,7 +35,7 @@ func splitCmd(cfg config.Config) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "split",
-		Short: "Детерминированный раздел train/val/test (80/10/10) по group_key",
+		Short: "Deterministic train/val/test split (80/10/10) by group_key",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
 			defer cancel()
@@ -64,7 +64,7 @@ func splitCmd(cfg config.Config) *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(cmd.ErrOrStderr(),
-				"groups=%d records=%d | train: %d групп / %d записей | val: %d / %d | test: %d / %d | seed=%d\n",
+				"groups=%d records=%d | train: %d groups / %d records | val: %d / %d | test: %d / %d | seed=%d\n",
 				len(groupKeys), totals.TotalRecords,
 				totals.TrainGroups, totals.TrainRecords,
 				totals.ValGroups, totals.ValRecords,
@@ -73,15 +73,15 @@ func splitCmd(cfg config.Config) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().Int64Var(&seed, "seed", 42, "фиксированный seed раздела (детерминизм)")
-	cmd.Flags().StringVar(&out, "out", "", "путь CSV-выхода (пусто — stdout)")
+	cmd.Flags().Int64Var(&seed, "seed", 42, "fixed split seed (determinism)")
+	cmd.Flags().StringVar(&out, "out", "", "CSV output path (empty — stdout)")
 	return cmd
 }
 
-// fetchGroupCounts — group_key и число записей на группу (records — источник
-// подсчёта: группы без записей на раздел не влияют). Ключи уже отсортированы
-// запросом; AssignSplits сортирует сам, но стабильный порядок из SQL делает
-// источник данных явным.
+// fetchGroupCounts — group_key and record count per group (records — the
+// counting source: groups without records do not affect the split). Keys
+// are already sorted by the query; AssignSplits sorts itself, but the
+// stable order from SQL makes the data source explicit.
 func fetchGroupCounts(ctx context.Context, pool *pgxpool.Pool) ([]string, map[string]int, error) {
 	rows, err := pool.Query(ctx,
 		`SELECT group_key, count(*)::int AS n FROM records GROUP BY group_key ORDER BY group_key`)
@@ -106,8 +106,8 @@ func fetchGroupCounts(ctx context.Context, pool *pgxpool.Pool) ([]string, map[st
 	return keys, counts, nil
 }
 
-// writeSplitCSV — CSV: заголовок + строки, отсортированные по group_key
-// (стабильный порядок вывода независимо от порядка обхода map).
+// writeSplitCSV — CSV: header + rows sorted by group_key
+// (stable output order regardless of map iteration).
 func writeSplitCSV(w io.Writer, assignment application.SplitAssignment, counts map[string]int) error {
 	keys := make([]string, 0, len(assignment))
 	for key := range assignment {
@@ -128,7 +128,7 @@ func writeSplitCSV(w io.Writer, assignment application.SplitAssignment, counts m
 	return cw.Error()
 }
 
-// openOutput — выходной файл (path != "") или stdout (path == "").
+// openOutput — output file (path != "") or stdout (path == "").
 func openOutput(path string) (io.Writer, func(), error) {
 	if path == "" {
 		return os.Stdout, func() {}, nil

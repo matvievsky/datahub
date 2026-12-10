@@ -1,9 +1,9 @@
 package domain
 
-// Фаза 6 (PLAN.md «Собственные тесты», unit): расширение покрытия
-// канонического хэша — независимость от порядка ключей (CanonicalJSON
-// сортирует ключи), сохранение non-ASCII (ensure_ascii=False), чувствительность
-// хэша к group/split/payload и запрет NaN/Inf (аналог allow_nan=False).
+// Phase 6 (PLAN.md "Own tests", unit): extra coverage of canonical hashing
+// — key-order independence (CanonicalJSON sorts keys), non-ASCII preserved
+// (ensure_ascii=False), hash sensitivity to group/split/payload and
+// NaN/Inf rejection (allow_nan=False analogue).
 
 import (
 	"encoding/json"
@@ -13,16 +13,16 @@ import (
 )
 
 func TestCanonicalJSONKeyOrderIndependent(t *testing.T) {
-	// Типы значения — json.Number (результат ParseJSON/UseNumber), как в
-	// реальных payload: CanonicalJSON принимает nil/bool/string/json.Number/
+	// Value types — json.Number (result of ParseJSON/UseNumber), as in
+	// real payloads: CanonicalJSON accepts nil/bool/string/json.Number/
 	// float64/int64/[]any/map[string]any.
 	m := map[string]any{"z": json.Number("1"), "a": map[string]any{"y": json.Number("2"), "b": []any{json.Number("3"), json.Number("1")}}}
 	first, err := CanonicalJSON(m)
 	if err != nil {
 		t.Fatalf("CanonicalJSON: %v", err)
 	}
-	// Go рандомизирует итерацию по картам; канонический вывод обязан
-	// побайтово стабилен между вызовами.
+	// Go randomizes map iteration; canonical output must be
+	// byte-stable across calls.
 	for i := 0; i < 50; i++ {
 		got, err := CanonicalJSON(m)
 		if err != nil {
@@ -49,8 +49,8 @@ func TestContentHashKeyOrderAndUnicode(t *testing.T) {
 	if h1 != h2 {
 		t.Errorf("key order affects hash: %s != %s", h1, h2)
 	}
-	// Non-ASCII не экранируется (Python ensure_ascii=False): каноническая
-	// форма содержит сырые UTF-8 байты и не содержит \u-escape'ов.
+	// Non-ASCII is not escaped (Python ensure_ascii=False): the canonical
+	// form contains raw UTF-8 bytes and no \u-escapes.
 	canon, err := CanonicalJSON(map[string]any{"text": "привет 🌍"})
 	if err != nil {
 		t.Fatalf("CanonicalJSON: %v", err)

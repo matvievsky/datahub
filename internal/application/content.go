@@ -9,24 +9,24 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// AnnotationRow — аннотация с разрешённой ссылкой на запись версии.
+// AnnotationRow — an annotation with its resolved version-record reference.
 type AnnotationRow struct {
 	RecordID       int64           `json:"record_id"`
 	AnnotationKey  string          `json:"annotation_key"`
 	AnnotationType string          `json:"annotation_type"`
 	Value          json.RawMessage `json:"value"`
 	Annotator      string          `json:"annotator"`
-	Confidence     *string         `json:"confidence"` // текстовое представление numeric; nil → NULL
+	Confidence     *string         `json:"confidence"` // text form of numeric; nil → NULL
 }
 
-// EmbeddingRow — эмбеддинг с разрешённой ссылкой на запись версии.
+// EmbeddingRow — an embedding with its resolved version-record reference.
 type EmbeddingRow struct {
 	RecordID   int64  `json:"record_id"`
 	Model      string `json:"embedding_model"`
-	VectorText string `json:"-"` // текстовый литерал "[v1,v2,...]" для каста ::vector
+	VectorText string `json:"-"` // "[v1,v2,...]" text literal for the ::vector cast
 }
 
-// embeddingPair — уникальная пара (record_id, embedding_model).
+// embeddingPair — unique (record_id, embedding_model) pair.
 type embeddingPair struct {
 	recordID int64
 	model    string
@@ -38,10 +38,10 @@ const (
 	checkChunkSize  = 5000
 )
 
-// AnnotationBulkInsert массово вставляет аннотации в переданной транзакции
-// (вызывающий код коммитит или откатывает). Идемпотентно: существующие
-// annotation_key (UNIQUE) пропускаются как skipped. Ссылка на запись
-// разрешена вызывающим кодом (record_id); вставка race-safe через
+// AnnotationBulkInsert bulk-inserts annotations in the given transaction
+// (the caller commits or rolls back). Idempotent: existing annotation_key
+// (UNIQUE) are skipped. The record reference is resolved by the caller
+// (record_id); insert is race-safe via
 // ON CONFLICT (annotation_key) DO NOTHING.
 func AnnotationBulkInsert(ctx context.Context, tx pgx.Tx, rows []AnnotationRow) (UpsertCounts, error) {
 	if len(rows) == 0 {
@@ -128,11 +128,11 @@ func insertAnnotationsChunk(ctx context.Context, tx pgx.Tx, rows []AnnotationRow
 	return err
 }
 
-// EmbeddingBulkInsert массово вставляет эмбеддинги в переданной транзакции.
-// Идемпотентно: существующие пары (record_id, embedding_model) (UNIQUE)
-// пропускаются как skipped. Вставка race-safe через
-// ON CONFLICT (record_id, embedding_model) DO NOTHING; вектор передаётся
-// текстом с явным кастом ::vector.
+// EmbeddingBulkInsert bulk-inserts embeddings in the given transaction.
+// Idempotent: existing (record_id, embedding_model) pairs (UNIQUE) are
+// skipped. Insert is race-safe via
+// ON CONFLICT (record_id, embedding_model) DO NOTHING; the vector is
+// passed as text with an explicit ::vector cast.
 func EmbeddingBulkInsert(ctx context.Context, tx pgx.Tx, rows []EmbeddingRow) (UpsertCounts, error) {
 	if len(rows) == 0 {
 		return UpsertCounts{}, nil

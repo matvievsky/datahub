@@ -1,7 +1,7 @@
-// Command datahub — единый бинарник сервиса DataHub: HTTP API (serve),
-// миграции схемы (migrate), импорт датасета (import — фаза 2), детерминированные
-// ML-утилиты (split, sample — фаза 4) и бенчмарки производительности (bench —
-// фаза 5).
+// Command datahub — the single DataHub service binary: HTTP API (serve),
+// schema migrations (migrate), dataset import (import — phase 2), deterministic
+// ML utilities (split, sample — phase 4) and performance benchmarks (bench —
+// phase 5).
 package main
 
 import (
@@ -11,9 +11,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/matvievsky/polygon/internal/adapter/http"
-	"github.com/matvievsky/polygon/internal/adapter/postgres"
-	"github.com/matvievsky/polygon/internal/config"
+	"github.com/matvievsky/datahub/internal/adapter/http"
+	"github.com/matvievsky/datahub/internal/adapter/postgres"
+	"github.com/matvievsky/datahub/internal/config"
 )
 
 const version = "0.1.0"

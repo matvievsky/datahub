@@ -28,7 +28,7 @@ def iter_jsonl(path: Path):
                 try:
                     yield json.loads(line)
                 except json.JSONDecodeError as exc:
-                    raise AssertionError(f"Некорректный JSON в {path.name}, строка {line_number}: {exc}")
+                    raise AssertionError(f"Invalid JSON in {path.name}, line {line_number}: {exc}")
 
 
 def file_sha256(path: Path) -> str:

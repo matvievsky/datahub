@@ -2,16 +2,16 @@ openapi: 3.1.1
 info:
   title: DataHub API
   description: |-
-    Backend для ML-датасетов: датасеты и версии, пакетная загрузка записей и эмбеддингов, аннотации, публикация, контрольные хэши, random/stratified выборки, экспорт NDJSON и векторный поиск Top-K cosine.
-    Спека генерится из Go-кода анализатором apispec (`make spec`); источник правды — internal/adapter/http, контракт — README.md «Контракт API для автоматических проверок». Ошибки идут конвертом {"error": {code, message, details}}; статусы, вычисляемые в рантайме (mapError в respond.go), документированы как `default` с телом errorBody.
+    Backend for ML datasets: datasets and versions, bulk record and embedding import, annotations, publishing, checksums, random/stratified sampling, NDJSON export and Top-K cosine vector search.
+    The spec is generated from Go code by apispec (`make spec`); the source of truth is internal/adapter/http, and the HTTP contract for automated checks is documented in README.md. Errors use the {"error": {code, message, details}} envelope; statuses computed at runtime (mapError in respond.go) are documented as `default` with an errorBody body.
   version: 0.1.0
 servers:
   - url: http://127.0.0.1:8000
-    description: Локальный запуск (docker compose, make up / make run)
+    description: Local run (docker compose, make up / make run)
 paths:
   /datasets:
     post:
-      summary: 'handleCreateDataset — POST /datasets: создать датасет (201, поле id).'
+      summary: 'handleCreateDataset — POST /datasets: create a dataset (201, id field).'
       operationId: postDatasets
       requestBody:
         content:
@@ -63,7 +63,7 @@ paths:
                 $ref: '#/components/schemas/errorBody'
   /datasets/{datasetID}/stats:
     get:
-      summary: 'handleDatasetStats — GET /datasets/{id}/stats: агрегированная статистика по версиям (records_by_split, annotated_records, annotation_coverage).'
+      summary: 'handleDatasetStats — GET /datasets/{id}/stats: aggregated per-version stats (records_by_split, annotated_records, annotation_coverage).'
       operationId: getDatasetsByDatasetIDStats
       parameters:
         - name: datasetID
@@ -93,7 +93,7 @@ paths:
                 $ref: '#/components/schemas/errorBody'
   /datasets/{datasetID}/versions:
     get:
-      summary: 'handleListVersions — GET /datasets/{id}/versions?status=: список версий датасета с необязательным фильтром по статусу.'
+      summary: 'handleListVersions — GET /datasets/{id}/versions?status=: list dataset versions with an optional status filter.'
       operationId: getDatasetsByDatasetIDVersions
       parameters:
         - name: datasetID
@@ -126,7 +126,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/errorBody'
     post:
-      summary: 'handleCreateVersion — POST /datasets/{id}/versions: создать draft-версию (201).'
+      summary: 'handleCreateVersion — POST /datasets/{id}/versions: create a draft version (201).'
       operationId: postDatasetsByDatasetIDVersions
       parameters:
         - name: datasetID
@@ -181,7 +181,7 @@ paths:
                 $ref: '#/components/schemas/errorBody'
   /docs:
     get:
-      summary: handleDocs отдаёт HTML-страницу интерактивной документации (Scalar).
+      summary: handleDocs serves the interactive documentation HTML page (Scalar).
       operationId: getDocs
       responses:
         "200":
@@ -219,8 +219,8 @@ paths:
                     type: string
   /openapi.yaml:
     get:
-      summary: handleOpenAPISpec отдаёт сгенерированную OpenAPI-спеку (openapi/openapi.yaml, go:embed).
-      description: Контент-тип — application/yaml.
+      summary: handleOpenAPISpec serves the generated OpenAPI spec (openapi/openapi.yaml, go:embed).
+      description: Content type — application/yaml.
       operationId: getOpenapiYaml
       responses:
         "200":
@@ -232,10 +232,10 @@ paths:
                 format: binary
   /records/{recordID}/annotations:
     post:
-      summary: 'handleCreateAnnotation — POST /records/{id}/annotations: аннотация записи черновой версии (201).'
+      summary: 'handleCreateAnnotation — POST /records/{id}/annotations: annotate a record from a draft version (201).'
       description: |-
-        Валидация через domain.ValidateAnnotation
-        (confidence ∈ [0,1]); запись опубликованной версии → 409.
+        Validation via domain.ValidateAnnotation
+        (confidence ∈ [0,1]); writing to a published version → 409.
       operationId: postRecordsByRecordIDAnnotations
       parameters:
         - name: recordID
@@ -271,7 +271,7 @@ paths:
                 $ref: '#/components/schemas/errorBody'
   /search/similar:
     post:
-      summary: 'handleSearchSimilar — POST /search/similar: поиск похожих записей по вектору с фильтрами версии/split/model (фильтры применяются до формирования результата; score — cosine similarity, по убыванию).'
+      summary: 'handleSearchSimilar — POST /search/similar: find similar records by vector with version/split/model filters (filters applied before result formation; score — cosine similarity, descending).'
       operationId: postSearchSimilar
       requestBody:
         content:
@@ -318,7 +318,7 @@ paths:
                 $ref: '#/components/schemas/errorBody'
   /versions/{versionID}/checksum:
     get:
-      summary: 'handleVersionChecksum — GET /versions/{id}/checksum: контрольная сумма опубликованной версии (sha256 по "external_key|content_hash\n").'
+      summary: 'handleVersionChecksum — GET /versions/{id}/checksum: checksum of the published version (sha256 over "external_key|content_hash\n").'
       operationId: getVersionsByVersionIDChecksum
       parameters:
         - name: versionID
@@ -350,7 +350,7 @@ paths:
                 $ref: '#/components/schemas/errorBody'
   /versions/{versionID}/embeddings{bulk}:
     post:
-      summary: 'handleEmbeddingsBulk — POST /versions/{id}/embeddings:bulk: пакетная загрузка векторов через application.EmbeddingBulkInsert (идемпотентность по pair (record_id, embedding_model)); валидация §5: 384 конечных числа, ненулевой.'
+      summary: 'handleEmbeddingsBulk — POST /versions/{id}/embeddings:bulk: bulk vector load via application.EmbeddingBulkInsert (idempotent on the (record_id, embedding_model) pair); §5 validation: 384 finite numbers, non-zero.'
       operationId: postVersionsByVersionIDEmbeddingsBulk
       parameters:
         - name: versionID
@@ -395,7 +395,7 @@ paths:
                 $ref: '#/components/schemas/errorBody'
   /versions/{versionID}/export:
     get:
-      summary: 'handleExport — GET /versions/{id}/export?format=jsonl&split=: потоковый экспорт записей (application/x-ndjson, одна JSON-запись на строку; весь датасет в память не загружается).'
+      summary: 'handleExport — GET /versions/{id}/export?format=jsonl&split=: streaming export (application/x-ndjson, one JSON record per line; the dataset is never fully loaded into memory).'
       operationId: getVersionsByVersionIDExport
       parameters:
         - name: versionID
@@ -432,7 +432,7 @@ paths:
                 $ref: '#/components/schemas/errorBody'
   /versions/{versionID}/records:
     get:
-      summary: 'handleListRecords — GET /versions/{id}/records?split=&limit=&cursor=: записи с курсорной пагинацией (порядок created_at DESC, id DESC; keyset-курсор по паре (created_at, id) исключает дубли и пропуски).'
+      summary: 'handleListRecords — GET /versions/{id}/records?split=&limit=&cursor=: records with keyset pagination (created_at DESC, id DESC; keyset cursor on (created_at, id) excludes duplicates and gaps).'
       operationId: getVersionsByVersionIDRecords
       parameters:
         - name: versionID
@@ -480,7 +480,7 @@ paths:
                 $ref: '#/components/schemas/errorBody'
   /versions/{versionID}/records{bulk}:
     post:
-      summary: 'handleRecordsBulk — POST /versions/{id}/records:bulk: пакетная загрузка записей через application.RecordBulkUpsert (идемпотентность по (version_id, external_key); конфликт content_hash → 409 и полный откат пакета в одной транзакции — частичных вставок нет).'
+      summary: 'handleRecordsBulk — POST /versions/{id}/records:bulk: bulk record load via application.RecordBulkUpsert (idempotent on (version_id, external_key); content_hash conflict → 409 with full package rollback in one transaction — no partial inserts).'
       operationId: postVersionsByVersionIDRecordsBulk
       parameters:
         - name: versionID
@@ -544,11 +544,10 @@ paths:
                       type: object
   /versions/{versionID}/sample:
     get:
-      summary: 'handleSample — GET /versions/{id}/sample?split=&n=&strategy=&seed=: random или stratified выборка.'
+      summary: 'handleSample — GET /versions/{id}/sample?split=&n=&strategy=&seed=: random or stratified sample.'
       description: |-
-        Стратификация по канонической метке
-        (annotator_a), квоты — метод наибольших остатков, при равенстве остатка
-        порядок классов фиксируется по имени метки.
+        Stratification by canonical label
+        (annotator_a), largest-remainder quotas, ties broken by label name.
       operationId: getVersionsByVersionIDSample
       parameters:
         - name: versionID
@@ -602,7 +601,7 @@ paths:
                 $ref: '#/components/schemas/errorBody'
   /versions/{versionID}{publish}:
     post:
-      summary: 'handlePublishVersion — POST /versions/{id}:publish: атомарная публикация draft-версии через application.PublishVersion (инварианты → 422, повторная публикация идемпотентна, чужой статус → 409).'
+      summary: 'handlePublishVersion — POST /versions/{id}:publish: atomic publish of a draft version via application.PublishVersion (invariants → 422, re-publish is idempotent, foreign status → 409).'
       operationId: postVersionsByVersionIDPublish
       parameters:
         - name: versionID
@@ -633,7 +632,7 @@ components:
   schemas:
     AnnotationInput:
       type: object
-      description: AnnotationInput — аннотация из JSONL-потока.
+      description: AnnotationInput — an annotation from the JSONL stream.
       properties:
         annotation_key:
           type: string
@@ -643,7 +642,7 @@ components:
           type: string
         confidence:
           type: string
-          description: может отсутствовать (nil)
+          description: may be absent (nil)
         external_key:
           type: string
         value:
@@ -652,7 +651,7 @@ components:
           type: string
     ConflictEntry:
       type: object
-      description: ConflictEntry — детализация одного конфликта ключей.
+      description: ConflictEntry — details of one key conflict.
       properties:
         external_key:
           type: string
@@ -662,7 +661,7 @@ components:
           type: string
     EmbeddingInput:
       type: object
-      description: EmbeddingInput — эмбеддинг из JSONL-потока.
+      description: EmbeddingInput — an embedding from the JSONL stream.
       properties:
         embedding_model:
           type: string
@@ -676,7 +675,7 @@ components:
           type: string
     RecordInput:
       type: object
-      description: RecordInput — запись из JSONL-потока импорта (или HTTP-пакета).
+      description: RecordInput — a record from the import JSONL stream (or HTTP package).
       properties:
         content_hash:
           type: string
@@ -692,7 +691,7 @@ components:
           type: string
     VersionState:
       type: object
-      description: VersionState — состояние версии (для ответа publish и идемпотентного повтора).
+      description: VersionState — version state (for the publish response and idempotent retries).
       properties:
         published_at:
           type: string
@@ -707,7 +706,7 @@ components:
           type: string
     errorBody:
       type: object
-      description: errorBody — конверт ошибки ответа (README.md, раздел «Ошибки»).
+      description: errorBody — the error envelope of a response (README.md, "Errors").
       properties:
         error:
           $ref: '#/components/schemas/errorDetail'
@@ -724,7 +723,7 @@ components:
           type: string
     exportItem:
       type: object
-      description: exportItem — строка потокового экспорта JSONL.
+      description: exportItem — one line of the streaming JSONL export.
       properties:
         content_hash:
           type: string
@@ -740,7 +739,7 @@ components:
           type: string
     recordItem:
       type: object
-      description: recordItem — запись в ответах GET /versions/{id}/records, sample и export.
+      description: recordItem — a record in GET /versions/{id}/records, sample and export responses.
       properties:
         content_hash:
           type: string
@@ -759,7 +758,7 @@ components:
           type: string
     sampleItem:
       type: object
-      description: sampleItem — запись выборки; canonical_label обязателен для stratified.
+      description: sampleItem — a sample record; canonical_label is required for stratified.
       properties:
         canonical_label:
           type: string
@@ -780,7 +779,7 @@ components:
           type: string
     searchItem:
       type: object
-      description: searchItem — результат векторного поиска.
+      description: searchItem — a vector search result.
       properties:
         external_key:
           type: string
@@ -803,7 +802,7 @@ components:
           type: integer
     statsVersion:
       type: object
-      description: statsVersion — версия в ответе GET /datasets/{id}/stats.
+      description: statsVersion — a version in the GET /datasets/{id}/stats response.
       properties:
         annotated_records:
           type: integer
@@ -815,7 +814,7 @@ components:
           type: string
     versionItem:
       type: object
-      description: versionItem — версия в ответе GET /datasets/{id}/versions.
+      description: versionItem — a version in the GET /datasets/{id}/versions response.
       properties:
         author:
           type: string

@@ -16,15 +16,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/matvievsky/polygon/internal/application"
-	"github.com/matvievsky/polygon/internal/domain"
+	"github.com/matvievsky/datahub/internal/application"
+	"github.com/matvievsky/datahub/internal/domain"
 )
 
 // ---------------------------------------------------------------------------
-// Формы ответов (контракт README.md «Контракт API для автоматических проверок»)
+// Response shapes (README.md, "API contract for automated checks").
 // ---------------------------------------------------------------------------
 
-// recordItem — запись в ответах GET /versions/{id}/records, sample и export.
+// recordItem — a record in GET /versions/{id}/records, sample and export responses.
 type recordItem struct {
 	ID          int64           `json:"id"`
 	ExternalKey string          `json:"external_key"`
@@ -35,13 +35,13 @@ type recordItem struct {
 	CreatedAt   time.Time       `json:"created_at"`
 }
 
-// sampleItem — запись выборки; canonical_label обязателен для stratified.
+// sampleItem — a sample record; canonical_label is required for stratified.
 type sampleItem struct {
 	recordItem
 	CanonicalLabel *string `json:"canonical_label"`
 }
 
-// exportItem — строка потокового экспорта JSONL.
+// exportItem — one line of the streaming JSONL export.
 type exportItem struct {
 	ID          int64           `json:"id"`
 	ExternalKey string          `json:"external_key"`
@@ -51,7 +51,7 @@ type exportItem struct {
 	ContentHash string          `json:"content_hash"`
 }
 
-// searchItem — результат векторного поиска.
+// searchItem — a vector search result.
 type searchItem struct {
 	ExternalKey string          `json:"external_key"`
 	RecordID    int64           `json:"record_id"`
@@ -66,7 +66,7 @@ type splitCounts struct {
 	Test  int64 `json:"test"`
 }
 
-// statsVersion — версия в ответе GET /datasets/{id}/stats.
+// statsVersion — a version in the GET /datasets/{id}/stats response.
 type statsVersion struct {
 	VersionKey         string      `json:"version_key"`
 	RecordsBySplit     splitCounts `json:"records_by_split"`
@@ -74,7 +74,7 @@ type statsVersion struct {
 	AnnotationCoverage float64     `json:"annotation_coverage"`
 }
 
-// versionItem — версия в ответе GET /datasets/{id}/versions.
+// versionItem — a version in the GET /datasets/{id}/versions response.
 type versionItem struct {
 	ID              string             `json:"id"`
 	DatasetID       string             `json:"dataset_id"`
@@ -89,18 +89,18 @@ type versionItem struct {
 }
 
 // ---------------------------------------------------------------------------
-// Общие помощники адаптера
+// Shared adapter helpers
 // ---------------------------------------------------------------------------
 
-// versionRef — разрешённая версия (id, датасет, статус).
+// versionRef — a resolved version (id, dataset, status).
 type versionRef struct {
 	ID        pgtype.UUID
 	DatasetID pgtype.UUID
 	Status    string
 }
 
-// resolveVersion проверяет идентификатор версии из пути/тела запроса:
-// неизвестный id → 404, некорректный формат → 400 (через маппинг 22P02).
+// resolveVersion validates the version id from path/body:
+// unknown id → 404, bad format → 400 (via 22P02 mapping).
 func (s *Server) resolveVersion(ctx context.Context, idStr string) (versionRef, error) {
 	var ref versionRef
 	err := s.pool.QueryRow(ctx,
@@ -115,7 +115,7 @@ func (s *Server) resolveVersion(ctx context.Context, idStr string) (versionRef, 
 	return ref, nil
 }
 
-// requireDataset проверяет существование датасета: неизвестный id → 404.
+// requireDataset checks dataset existence: unknown id → 404.
 func (s *Server) requireDataset(ctx context.Context, idStr string) error {
 	var one int
 	err := s.pool.QueryRow(ctx, `SELECT 1 FROM datasets WHERE id = $1::uuid`, idStr).Scan(&one)
@@ -127,7 +127,7 @@ func (s *Server) requireDataset(ctx context.Context, idStr string) error {
 
 func (s *Server) writeErr(w http.ResponseWriter, err error) { writeError(w, s.log, err) }
 
-// decodeJSON читает тело запроса; невалидный JSON → 400.
+// decodeJSON reads the request body; invalid JSON → 400.
 func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	dec := json.NewDecoder(r.Body)
 	dec.UseNumber()
@@ -139,10 +139,10 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) boo
 }
 
 // ---------------------------------------------------------------------------
-// Датасеты и версии
+// Datasets and versions
 // ---------------------------------------------------------------------------
 
-// handleCreateDataset — POST /datasets: создать датасет (201, поле id).
+// handleCreateDataset — POST /datasets: create a dataset (201, id field).
 func (s *Server) handleCreateDataset(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		DatasetKey  string `json:"dataset_key"`
@@ -165,7 +165,7 @@ func (s *Server) handleCreateDataset(w http.ResponseWriter, r *http.Request) {
 		 RETURNING id::text, created_at`,
 		req.DatasetKey, req.Name, req.Description, req.TaskType).Scan(&id, &createdAt)
 	if err != nil {
-		s.writeErr(w, err) // дубликат dataset_key → 23505 → 409
+		s.writeErr(w, err) // duplicate dataset_key → 23505 → 409
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
@@ -178,7 +178,7 @@ func (s *Server) handleCreateDataset(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleCreateVersion — POST /datasets/{id}/versions: создать draft-версию (201).
+// handleCreateVersion — POST /datasets/{id}/versions: create a draft version (201).
 func (s *Server) handleCreateVersion(w http.ResponseWriter, r *http.Request) {
 	datasetID := chi.URLParam(r, "datasetID")
 	if err := s.requireDataset(r.Context(), datasetID); err != nil {
@@ -210,7 +210,7 @@ func (s *Server) handleCreateVersion(w http.ResponseWriter, r *http.Request) {
 		datasetID, req.VersionKey, req.VersionNumber, req.Author).
 		Scan(&id, &versionKey, &versionNumber, &status, &author)
 	if err != nil {
-		s.writeErr(w, err) // дубликат (dataset_id, version_key) → 409
+		s.writeErr(w, err) // duplicate (dataset_id, version_key) → 409
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
@@ -223,8 +223,8 @@ func (s *Server) handleCreateVersion(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleListVersions — GET /datasets/{id}/versions?status=: список версий
-// датасета с необязательным фильтром по статусу.
+// handleListVersions — GET /datasets/{id}/versions?status=: list dataset
+// versions with an optional status filter.
 func (s *Server) handleListVersions(w http.ResponseWriter, r *http.Request) {
 	datasetID := chi.URLParam(r, "datasetID")
 	if err := s.requireDataset(r.Context(), datasetID); err != nil {
@@ -271,8 +271,8 @@ func (s *Server) handleListVersions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"dataset_id": datasetID, "versions": out})
 }
 
-// handleDatasetStats — GET /datasets/{id}/stats: агрегированная статистика
-// по версиям (records_by_split, annotated_records, annotation_coverage).
+// handleDatasetStats — GET /datasets/{id}/stats: aggregated per-version
+// stats (records_by_split, annotated_records, annotation_coverage).
 func (s *Server) handleDatasetStats(w http.ResponseWriter, r *http.Request) {
 	datasetID := chi.URLParam(r, "datasetID")
 	if err := s.requireDataset(r.Context(), datasetID); err != nil {
@@ -318,13 +318,13 @@ func (s *Server) handleDatasetStats(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------------------------------------------------------------------------
-// Записи версии
+// Version records
 // ---------------------------------------------------------------------------
 
-// handleRecordsBulk — POST /versions/{id}/records:bulk: пакетная загрузка
-// записей через application.RecordBulkUpsert (идемпотентность по
-// (version_id, external_key); конфликт content_hash → 409 и полный откат
-// пакета в одной транзакции — частичных вставок нет).
+// handleRecordsBulk — POST /versions/{id}/records:bulk: bulk record load via
+// application.RecordBulkUpsert (idempotent on (version_id, external_key);
+// content_hash conflict → 409 with full package rollback in one transaction
+// — no partial inserts).
 func (s *Server) handleRecordsBulk(w http.ResponseWriter, r *http.Request) {
 	ref, err := s.resolveVersion(r.Context(), chi.URLParam(r, "versionID"))
 	if err != nil {
@@ -346,8 +346,8 @@ func (s *Server) handleRecordsBulk(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"inserted": 0, "skipped": 0, "conflicts": []any{}})
 		return
 	}
-	// Валидация §5 ТЗ до записи: канонический content_hash, split, payload.text,
-	// инвариант group_key → один split по известным соответствиям таблицы groups.
+	// §5 validation before write: canonical content_hash, split, payload.text,
+	// group_key → one split invariant over known groups mappings.
 	knownGroups, err := application.LoadKnownGroups(r.Context(), s.pool, ref.DatasetID)
 	if err != nil {
 		s.writeErr(w, err)
@@ -356,7 +356,7 @@ func (s *Server) handleRecordsBulk(w http.ResponseWriter, r *http.Request) {
 	for i := range req.Records {
 		rec := req.Records[i]
 		if err := domain.ValidateRecord(rec, knownGroups); err != nil {
-			s.writeErr(w, err) // 422: пакет не записывается
+			s.writeErr(w, err) // 422: package not written
 			return
 		}
 		if _, ok := knownGroups[rec.GroupKey]; !ok {
@@ -368,14 +368,14 @@ func (s *Server) handleRecordsBulk(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err)
 		return
 	}
-	defer tx.Rollback(r.Context()) // no-op после Commit
+	defer tx.Rollback(r.Context()) // no-op after Commit
 	counts, conflict, err := application.RecordBulkUpsert(r.Context(), tx, ref.DatasetID, ref.ID, req.Records)
 	if err != nil {
 		s.writeErr(w, err)
 		return
 	}
 	if conflict != nil {
-		// 409: пакет отклонён целиком (defer-откат), частичных вставок нет.
+		// 409: package rejected entirely (defer rollback), no partial inserts.
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error": map[string]any{
 				"code":    http.StatusConflict,
@@ -397,8 +397,8 @@ func (s *Server) handleRecordsBulk(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleListRecords — GET /versions/{id}/records?split=&limit=&cursor=:
-// записи с курсорной пагинацией (порядок created_at DESC, id DESC;
-// keyset-курсор по паре (created_at, id) исключает дубли и пропуски).
+// records with keyset pagination (created_at DESC, id DESC;
+// keyset cursor on (created_at, id) excludes duplicates and gaps).
 func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 	ref, err := s.resolveVersion(r.Context(), chi.URLParam(r, "versionID"))
 	if err != nil {
@@ -487,9 +487,9 @@ func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": nextCursor})
 }
 
-// handleEmbeddingsBulk — POST /versions/{id}/embeddings:bulk: пакетная загрузка
-// векторов через application.EmbeddingBulkInsert (идемпотентность по pair
-// (record_id, embedding_model)); валидация §5: 384 конечных числа, ненулевой.
+// handleEmbeddingsBulk — POST /versions/{id}/embeddings:bulk: bulk vector load
+// via application.EmbeddingBulkInsert (idempotent on the
+// (record_id, embedding_model) pair); §5 validation: 384 finite numbers, non-zero.
 func (s *Server) handleEmbeddingsBulk(w http.ResponseWriter, r *http.Request) {
 	ref, err := s.resolveVersion(r.Context(), chi.URLParam(r, "versionID"))
 	if err != nil {
@@ -513,11 +513,11 @@ func (s *Server) handleEmbeddingsBulk(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, e := range req.Embeddings {
 		if err := domain.ValidateEmbedding(e); err != nil {
-			s.writeErr(w, err) // 422: пакет не записывается
+			s.writeErr(w, err) // 422: package not written
 			return
 		}
 	}
-	// Разрешение external_key → record_id внутри версии; неизвестный ключ → 404.
+	// Resolve external_key → record_id within the version; unknown key → 404.
 	keys := make([]string, 0, len(req.Embeddings))
 	seen := make(map[string]bool, len(req.Embeddings))
 	for _, e := range req.Embeddings {
@@ -591,9 +591,9 @@ func (s *Server) handleEmbeddingsBulk(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"inserted": counts.Inserted, "skipped": counts.Skipped})
 }
 
-// handlePublishVersion — POST /versions/{id}:publish: атомарная публикация
-// draft-версии через application.PublishVersion (инварианты → 422,
-// повторная публикация идемпотентна, чужой статус → 409).
+// handlePublishVersion — POST /versions/{id}:publish: atomic publish of a draft
+// version via application.PublishVersion (invariants → 422, re-publish is
+// idempotent, foreign status → 409).
 func (s *Server) handlePublishVersion(w http.ResponseWriter, r *http.Request) {
 	ref, err := s.resolveVersion(r.Context(), chi.URLParam(r, "versionID"))
 	if err != nil {
@@ -608,8 +608,8 @@ func (s *Server) handlePublishVersion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 
-// handleVersionChecksum — GET /versions/{id}/checksum: контрольная сумма
-// опубликованной версии (sha256 по "external_key|content_hash\n").
+// handleVersionChecksum — GET /versions/{id}/checksum: checksum of the
+// published version (sha256 over "external_key|content_hash\n").
 func (s *Server) handleVersionChecksum(w http.ResponseWriter, r *http.Request) {
 	ref, err := s.resolveVersion(r.Context(), chi.URLParam(r, "versionID"))
 	if err != nil {
@@ -635,12 +635,12 @@ func (s *Server) handleVersionChecksum(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------------------------------------------------------------------------
-// Аннотации
+// Annotations
 // ---------------------------------------------------------------------------
 
-// handleCreateAnnotation — POST /records/{id}/annotations: аннотация записи
-// черновой версии (201). Валидация через domain.ValidateAnnotation
-// (confidence ∈ [0,1]); запись опубликованной версии → 409.
+// handleCreateAnnotation — POST /records/{id}/annotations: annotate a record
+// from a draft version (201). Validation via domain.ValidateAnnotation
+// (confidence ∈ [0,1]); writing to a published version → 409.
 func (s *Server) handleCreateAnnotation(w http.ResponseWriter, r *http.Request) {
 	recordID, err := strconv.ParseInt(chi.URLParam(r, "recordID"), 10, 64)
 	if err != nil || recordID < 1 {
@@ -669,7 +669,7 @@ func (s *Server) handleCreateAnnotation(w http.ResponseWriter, r *http.Request) 
 			Message: fmt.Sprintf("record belongs to a version in status %q; published versions are immutable", versionStatus)})
 		return
 	}
-	a.ExternalKey = externalKey // запись берётся из пути, не из тела
+	a.ExternalKey = externalKey // record taken from the path, not the body
 	if err := domain.ValidateAnnotation(a); err != nil {
 		s.writeErr(w, err) // 422
 		return
@@ -709,19 +709,18 @@ func (s *Server) handleCreateAnnotation(w http.ResponseWriter, r *http.Request) 
 }
 
 // ---------------------------------------------------------------------------
-// Выборка, экспорт, поиск
+// Sampling, export, search
 // ---------------------------------------------------------------------------
 
-// labeledRecord — запись выборки с канонической меткой (annotator_a).
+// labeledRecord — a sample record with its canonical label (annotator_a).
 type labeledRecord struct {
 	item           recordItem
 	CanonicalLabel *string
 }
 
 // handleSample — GET /versions/{id}/sample?split=&n=&strategy=&seed=:
-// random или stratified выборка. Стратификация по канонической метке
-// (annotator_a), квоты — метод наибольших остатков, при равенстве остатка
-// порядок классов фиксируется по имени метки.
+// random or stratified sample. Stratification by canonical label
+// (annotator_a), largest-remainder quotas, ties broken by label name.
 func (s *Server) handleSample(w http.ResponseWriter, r *http.Request) {
 	ref, err := s.resolveVersion(r.Context(), chi.URLParam(r, "versionID"))
 	if err != nil {
@@ -818,9 +817,9 @@ func (s *Server) handleSample(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleExport — GET /versions/{id}/export?format=jsonl&split=: потоковый
-// экспорт записей (application/x-ndjson, одна JSON-запись на строку;
-// весь датасет в память не загружается).
+// handleExport — GET /versions/{id}/export?format=jsonl&split=: streaming
+// export (application/x-ndjson, one JSON record per line;
+// the dataset is never fully loaded into memory).
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	ref, err := s.resolveVersion(r.Context(), chi.URLParam(r, "versionID"))
 	if err != nil {
@@ -871,7 +870,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		}
 		it.Payload = json.RawMessage(payload)
 		if err := enc.Encode(it); err != nil {
-			return // клиент отключился
+			return // client disconnected
 		}
 		flushed++
 		if flushed%512 == 0 {
@@ -886,9 +885,9 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	_ = bw.Flush()
 }
 
-// handleSearchSimilar — POST /search/similar: поиск похожих записей по
-// вектору с фильтрами версии/split/model (фильтры применяются до
-// формирования результата; score — cosine similarity, по убыванию).
+// handleSearchSimilar — POST /search/similar: find similar records by vector
+// with version/split/model filters (filters applied before result formation;
+// score — cosine similarity, descending).
 func (s *Server) handleSearchSimilar(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		VersionID      string    `json:"version_id"`
@@ -909,7 +908,7 @@ func (s *Server) handleSearchSimilar(w http.ResponseWriter, r *http.Request) {
 		EmbeddingModel: req.EmbeddingModel,
 		Vector:         req.QueryVector,
 	}); err != nil {
-		s.writeErr(w, err) // 422: размерность/конечность/ненулевость вектора
+		s.writeErr(w, err) // 422: vector dimension/finite/non-zero
 		return
 	}
 	if req.Split != "" && !domain.ValidSplits[splitValid(req.Split)] {
@@ -969,6 +968,6 @@ func (s *Server) handleSearchSimilar(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
-// splitValid — тождественная проверка членства в ValidSplits для формы
-// "if !ValidSplits[x]" (разделяет валидацию и индексацию карты).
+// splitValid — identity membership check in ValidSplits for the
+// "if !ValidSplits[x]" form (separates validation from map indexing).
 func splitValid(s string) string { return s }

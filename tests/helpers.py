@@ -42,7 +42,7 @@ def make_record(
 def records_from_response(response: Any) -> list[dict[str, Any]]:
     body = response.json()
     assert isinstance(body, dict) and isinstance(body.get("items"), list), (
-        "Ожидается JSON-ответ с массивом items"
+        "Expected a JSON response with an items array"
     )
     return body["items"]
 
@@ -53,7 +53,7 @@ def find_record_id(api: Any, version_id: str | int, external_key: str) -> str | 
     for item in records_from_response(response):
         if item.get("external_key") == external_key:
             return item["id"]
-    raise AssertionError(f"Запись {external_key} не найдена в версии {version_id}")
+    raise AssertionError(f"Record {external_key} not found in version {version_id}")
 
 
 def post_annotations(api: Any, record_id: str | int, external_key: str, label: str, annotator: str) -> None:
@@ -68,5 +68,5 @@ def post_annotations(api: Any, record_id: str | int, external_key: str, label: s
         },
     )
     assert response.status_code == 201, (
-        f"Не удалось создать аннотацию: {response.status_code}: {response.text[:1000]}"
+        f"Failed to create annotation: {response.status_code}: {response.text[:1000]}"
     )

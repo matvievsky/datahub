@@ -12,13 +12,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 
-	"github.com/matvievsky/polygon/internal/adapter/postgres"
-	"github.com/matvievsky/polygon/internal/application"
-	"github.com/matvievsky/polygon/internal/config"
+	"github.com/matvievsky/datahub/internal/adapter/postgres"
+	"github.com/matvievsky/datahub/internal/application"
+	"github.com/matvievsky/datahub/internal/config"
 )
 
-// sampleRecord — запись для выборки: каноническая метка annotator_a (nil, если
-// отсутствует) — тот же источник, что у GET /versions/{id}/sample.
+// sampleRecord — a record for the sample: canonical annotator_a label (nil
+// if absent) — same source as GET /versions/{id}/sample.
 type sampleRecord struct {
 	ID          int64
 	ExternalKey string
@@ -27,15 +27,15 @@ type sampleRecord struct {
 	Label       *string
 }
 
-// sampleCmd — ТЗ §9.2: воспроизводимая выборка (random/stratified) из версии
-// датасета. Логика отбора — internal/application.RandomSelect /
-// StratifiedSelect (квоты largest-remainder) — общая с HTTP API
-// (GET /versions/{id}/sample), не дублируется. Два запуска с одинаковыми
-// --seed/--n/--strategy дают байт-идентичный результат.
+// sampleCmd — spec §9.2: reproducible sample (random/stratified) from a
+// dataset version. Selection logic — internal/application.RandomSelect /
+// StratifiedSelect (largest-remainder quotas) — shared with the HTTP API
+// (GET /versions/{id}/sample), not duplicated. Two runs with the same
+// --seed/--n/--strategy give a byte-identical result.
 //
-// Выход: CSV id,external_key,group_key,split,label — в порядке отбора; итоги —
-// в stderr. Stratified: записи без метки образуют отдельный страт (ключ "") и
-// получают собственную квоту.
+// Output: CSV id,external_key,group_key,split,label — in selection order;
+// totals — to stderr. Stratified: unlabeled records form a separate stratum
+// (key "") and get their own quota.
 func sampleCmd(cfg config.Config) *cobra.Command {
 	var (
 		versionKey string
@@ -46,7 +46,7 @@ func sampleCmd(cfg config.Config) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "sample",
-		Short: "Воспроизводимая выборка (random/stratified) из версии датасета",
+		Short: "Reproducible sample (random/stratified) from a dataset version",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if n < 1 {
 				return fmt.Errorf("--n must be >= 1, got %d", n)
@@ -92,18 +92,18 @@ func sampleCmd(cfg config.Config) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&versionKey, "version", "v1", "ключ версии датасета")
-	cmd.Flags().StringVar(&strategy, "strategy", "random", "стратегия выборки: random|stratified")
-	cmd.Flags().IntVar(&n, "n", 100, "размер выборки")
-	cmd.Flags().Int64Var(&seed, "seed", 42, "фиксированный seed выборки (детерминизм)")
-	cmd.Flags().StringVar(&out, "out", "", "путь CSV-выхода (пусто — stdout)")
+	cmd.Flags().StringVar(&versionKey, "version", "v1", "dataset version key")
+	cmd.Flags().StringVar(&strategy, "strategy", "random", "sampling strategy: random|stratified")
+	cmd.Flags().IntVar(&n, "n", 100, "sample size")
+	cmd.Flags().Int64Var(&seed, "seed", 42, "fixed sample seed (determinism)")
+	cmd.Flags().StringVar(&out, "out", "", "CSV output path (empty — stdout)")
 	return cmd
 }
 
-// fetchSampleRecords — записи версии в стабильном порядке (ORDER BY id) с
-// канонической меткой annotator_a (как в обработчике API: первая label-
-// аннотация по annotation_key). Версия резолвится по ключу подзапросом:
-// dataset_versions.id — uuid, преобразование типов не нужно.
+// fetchSampleRecords — version records in stable order (ORDER BY id) with
+// the canonical annotator_a label (as in the API handler: first label
+// annotation by annotation_key). The version is resolved by key in a
+// subquery: dataset_versions.id is uuid, no type conversion needed.
 func fetchSampleRecords(ctx context.Context, pool *pgxpool.Pool, versionKey string) ([]sampleRecord, error) {
 	rows, err := pool.Query(ctx, `
 		SELECT r.id, r.external_key, r.group_key, r.split,
@@ -135,8 +135,8 @@ func fetchSampleRecords(ctx context.Context, pool *pgxpool.Pool, versionKey stri
 	return recs, nil
 }
 
-// writeSampleCSV — CSV: заголовок + строки в порядке отбора (детерминизм:
-// порядок отбора фиксируется seed'ом, а не порядком обхода map).
+// writeSampleCSV — CSV: header + rows in selection order (determinism:
+// the selection order is fixed by the seed, not by map iteration).
 func writeSampleCSV(w io.Writer, recs []sampleRecord) error {
 	cw := csv.NewWriter(w)
 	if err := cw.Write([]string{"id", "external_key", "group_key", "split", "label"}); err != nil {

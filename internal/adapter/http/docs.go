@@ -3,24 +3,24 @@ package http
 import (
 	"net/http"
 
-	"github.com/matvievsky/polygon/openapi"
+	"github.com/matvievsky/datahub/openapi"
 )
 
-// docsHTML — минимальная HTML-обёртка: Scalar (CDN) рендерит спеку,
-// загруженную с /openapi.yaml. Тёмная тема — moon.
+// docsHTML — minimal HTML wrapper: Scalar (CDN) renders the spec served
+// from /openapi.yaml. Dark theme — moon.
 const docsHTML = `<!doctype html>
 <html lang="ru">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DataHub API — документация</title>
+  <title>DataHub API — documentation</title>
   <style>body { margin: 0; }</style>
 </head>
 <body>
   <div id="app"></div>
-  <!-- Скачивание с CDN без SRI-интегрити осознанно: URL без версии (@latest),
-       зафиксированный хэш сломал бы страницу при обновлении пакета. Страница
-       отдаёт только документацию, секретов и cookie не несёт. -->
+  <!-- CDN fetch without SRI integrity is deliberate: the unversioned URL
+       (@latest) with a pinned hash would break the page on package updates.
+       The page serves docs only, carrying no secrets or cookies. -->
   <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
   <script>
     Scalar.createApiReference('#app', {
@@ -32,14 +32,14 @@ const docsHTML = `<!doctype html>
 </html>
 `
 
-// handleOpenAPISpec отдаёт сгенерированную OpenAPI-спеку
-// (openapi/openapi.yaml, go:embed). Контент-тип — application/yaml.
+// handleOpenAPISpec serves the generated OpenAPI spec
+// (openapi/openapi.yaml, go:embed). Content type — application/yaml.
 func (s *Server) handleOpenAPISpec(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/yaml")
 	_, _ = w.Write(openapi.Spec)
 }
 
-// handleDocs отдаёт HTML-страницу интерактивной документации (Scalar).
+// handleDocs serves the interactive documentation HTML page (Scalar).
 func (s *Server) handleDocs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(docsHTML))

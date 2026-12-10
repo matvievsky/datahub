@@ -5,18 +5,18 @@ import (
 	"sort"
 )
 
-// Целевые доли выборок train/val/test (ТЗ §9.1: ориентир 80/10/10).
+// Target shares of the train/val/test splits (spec §9.1: 80/10/10 guideline).
 const (
 	SplitTrainPct = 80
 	SplitValPct   = 10
 	SplitTestPct  = 10
 )
 
-// SplitAssignment — детерминированное соответствие group_key → split
-// (train/val/test). Каждая группа целиком принадлежит ровно одной выборке.
+// SplitAssignment — deterministic group_key → split mapping
+// (train/val/test). Each group belongs wholly to exactly one split.
 type SplitAssignment map[string]string
 
-// SplitTotals — числа групп и записей по выборкам.
+// SplitTotals — group and record counts per split.
 type SplitTotals struct {
 	TrainGroups  int
 	ValGroups    int
@@ -27,26 +27,25 @@ type SplitTotals struct {
 	TotalRecords int
 }
 
-// AssignSplits раскладывает group_key по train/val/test так, чтобы число
-// записей в выборках приближалось к целевым долям 80/10/10 (ТЗ §9.1).
+// AssignSplits distributes group_keys across train/val/test so record
+// counts approach the target 80/10/10 shares (spec §9.1).
 //
-// Гарантии:
-//   - каждая группа целиком попадает ровно в одну выборку — исходный инцидент
-//     не «рассыпается» между train/val/test (нет утечки похожих примеров);
-//   - результат зависит только от (множества групп, числа записей в группе,
-//     seed): ключи сортируются (канонический порядок входа, независимый от
-//     порядка в БД), перестановка — ГСЧ с фиксированным seed, распределение —
-//     жадное по наибольшему недобору (target - assigned; при равенстве
-//     приоритет train > val > test);
-//   - два запуска с одинаковым входом и seed дают побайтово идентичный
-//     результат (юнит-тесты + сравнение sha256 выходных файлов CLI).
+// Guarantees:
+//   - each group lands wholly in exactly one split — an incident is not
+//     "sprinkled" across train/val/test (no leakage of similar examples);
+//   - the result depends only on (group set, records per group, seed):
+//     keys are sorted (canonical input order, independent of DB order),
+//     the permutation is a seeded PRNG, distribution is greedy by largest
+//     deficit (target - assigned; ties prefer train > val > test);
+//   - two runs with the same input and seed give a byte-identical result
+//     (unit tests + sha256 comparison of CLI output files).
 //
-// Целевые числа записей считаются в целочисленной арифметике
-// (total * pct / 100); остаток от округления добавляется к test-выборке.
+// Target record counts use integer arithmetic (total * pct / 100); the
+// rounding remainder goes to the test split.
 func AssignSplits(groupKeys []string, recordCounts map[string]int, seed int64) SplitAssignment {
 	keys := make([]string, len(groupKeys))
 	copy(keys, groupKeys)
-	sort.Strings(keys) // канонический порядок: перестановка не зависит от входного порядка
+	sort.Strings(keys) // canonical order: permutation independent of input order
 	total := 0
 	for _, k := range keys {
 		total += recordCounts[k]
@@ -56,7 +55,7 @@ func AssignSplits(groupKeys []string, recordCounts map[string]int, seed int64) S
 
 	targetTrain := total * SplitTrainPct / 100
 	targetVal := total * SplitValPct / 100
-	targetTest := total - targetTrain - targetVal // остаток округления → test
+	targetTest := total - targetTrain - targetVal // rounding remainder → test
 
 	targets := [3]int{targetTrain, targetVal, targetTest}
 	names := [3]string{"train", "val", "test"}
@@ -75,7 +74,7 @@ func AssignSplits(groupKeys []string, recordCounts map[string]int, seed int64) S
 	return out
 }
 
-// Totals считает числа групп и записей по выборкам.
+// Totals counts groups and records per split.
 func (a SplitAssignment) Totals(recordCounts map[string]int) SplitTotals {
 	t := SplitTotals{}
 	for k, split := range a {

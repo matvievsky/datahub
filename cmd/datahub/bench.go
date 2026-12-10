@@ -19,15 +19,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 
-	"github.com/matvievsky/polygon/internal/adapter/postgres"
-	"github.com/matvievsky/polygon/internal/application"
-	"github.com/matvievsky/polygon/internal/config"
-	"github.com/matvievsky/polygon/internal/domain"
+	"github.com/matvievsky/datahub/internal/adapter/postgres"
+	"github.com/matvievsky/datahub/internal/application"
+	"github.com/matvievsky/datahub/internal/config"
+	"github.com/matvievsky/datahub/internal/domain"
 )
 
-// protectedBenchDBs — базы, в которых `datahub bench` запускать ЗАПРЕЩЕНО:
-// каноническая dev-БД и тестовая БД содержат состояние, которое нельзя
-// видоизменять, а бенчмарки пишут синтетические пакеты записей.
+// protectedBenchDBs — databases where `datahub bench` is FORBIDDEN: the
+// canonical dev DB and the test DB hold state that must not be modified,
+// while benchmarks write synthetic record packages.
 var protectedBenchDBs = map[string]bool{
 	"datahub":      true,
 	"datahub_test": true,
@@ -37,39 +37,39 @@ var protectedBenchDBs = map[string]bool{
 }
 
 const (
-	// benchANNQuery — нефильтрованный Top-K cosine-поиск по всей таблице
-	// embeddings (тот же оператор и форма, что в HTTP-обработчике search,
-	// но без JOIN records).
+	// benchANNQuery — unfiltered Top-K cosine search over the whole
+	// embeddings table (same operator and shape as the HTTP search handler,
+	// but without JOIN records).
 	benchANNQuery = "SELECT id, 1 - (embedding <=> $1::vector) AS score FROM embeddings ORDER BY embedding <=> $1::vector LIMIT $2"
 
-	// benchExactQuery — эталон точного поиска для recall@K: brute force
-	// (в транзакции SET enable_indexscan=off план вырождается в seq scan
-	// + top-N sort, т.е. индекс гарантированно не используется).
+	// benchExactQuery — exact-search reference for recall@K: brute force
+	// (inside a transaction with SET enable_indexscan=off the plan degrades
+	// to seq scan + top-N sort, so the index is guaranteed unused).
 	benchExactQuery = "SELECT id FROM embeddings ORDER BY embedding <=> $1::vector LIMIT $2"
 
-	// benchFilteredQuery — ANN с фильтром формы HTTP-обработчика:
+	// benchFilteredQuery — ANN with the HTTP-handler-shaped filter:
 	// embedding_model + version_id + split (JOIN records).
 	benchFilteredQuery = "SELECT e.id, 1 - (e.embedding <=> $1::vector) AS score " +
 		"FROM embeddings e JOIN records r ON r.id = e.record_id " +
 		"WHERE e.embedding_model = $2 AND r.version_id = $3 AND r.split = $4 " +
 		"ORDER BY e.embedding <=> $1::vector LIMIT $5"
 
-	// benchFilteredTinyQuery — то же + очень селективный фильтр group_key
-	// (строка в группах по Few; демонстрация «фильтрация оставила <K»).
+	// benchFilteredTinyQuery — same + a very selective group_key filter
+	// (few rows per group; demonstrates "filtering left <K results").
 	benchFilteredTinyQuery = "SELECT e.id, 1 - (e.embedding <=> $1::vector) AS score " +
 		"FROM embeddings e JOIN records r ON r.id = e.record_id " +
 		"WHERE e.embedding_model = $2 AND r.version_id = $3 AND r.split = $4 AND r.group_key = $5 " +
 		"ORDER BY e.embedding <=> $1::vector LIMIT $6"
 
-	// benchFilteredSplitQuery — фильтр по split без версии: составной
-	// индекс (version_id, split) не может быть использован целиком.
+	// benchFilteredSplitQuery — split filter without version: the composite
+	// index (version_id, split) cannot be used as a whole.
 	benchFilteredSplitQuery = "SELECT e.id, 1 - (e.embedding <=> $1::vector) AS score " +
 		"FROM embeddings e JOIN records r ON r.id = e.record_id " +
 		"WHERE e.embedding_model = $2 AND r.split = $3 " +
 		"ORDER BY e.embedding <=> $1::vector LIMIT $4"
 )
 
-// benchOpts — параметры прогона бенчмарков.
+// benchOpts — benchmark run parameters.
 type benchOpts struct {
 	Queries    int
 	TopK       int
@@ -80,19 +80,19 @@ type benchOpts struct {
 	EFList     string
 }
 
-// benchQuerier — подмножество методов pgx, используемое секциями бенча;
-// реализуют *pgxpool.Pool и *pgxpool.Conn (выделенное соединение нужно
-// для session-level SET hnsw.* при прогоне по ef_search).
+// benchQuerier — subset of pgx methods used by the bench sections; implemented
+// by *pgxpool.Pool and *pgxpool.Conn (a dedicated connection is needed for
+// session-level SET hnsw.* when sweeping ef_search).
 type benchQuerier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// benchCmd — бенчмарки производительности (Фаза 5, ТЗ §13). Работают по
-// одноразовой БД (make bench-setup создаёт datahub_bench и импортирует
-// bench-датасет); запуск против канонической dev-БД или тестовой БД
-// запрещён (guardBenchDSN).
+// benchCmd — performance benchmarks (Phase 5, TP §13). They run against a
+// throwaway DB (make bench-setup creates datahub_bench and imports the
+// bench dataset); running against the canonical dev DB or the test DB is
+// forbidden (guardBenchDSN).
 func benchCmd(cfg config.Config) *cobra.Command {
 	opts := benchOpts{
 		Queries: 50, TopK: 10, BulkSize: 10000, BulkIters: 25, BulkWarmup: 3,
@@ -193,7 +193,7 @@ func runBenchSuite(cmd *cobra.Command, cfg config.Config, opts benchOpts, sectio
 	return nil
 }
 
-// guardBenchDSN запрещает бенчи против канонической dev-БД и тестовой БД.
+// guardBenchDSN forbids benchmarks against the canonical dev DB and the test DB.
 func guardBenchDSN(dsn string) error {
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -220,10 +220,10 @@ func fetchBenchCorpus(ctx context.Context, pool *pgxpool.Pool) (benchCorpus, err
 	return c, err
 }
 
-// benchServerInfo печатает версию сервера и конфигурацию PostgreSQL / HNSW,
-// на которых выполнялись замеры (для отчёта BENCH.md). GUC hnsw.* видны
-// только после того, как на соединении загружена библиотека pgvector,
-// поэтому первым выполняется векторный запрос.
+// benchServerInfo prints the server version and the PostgreSQL / HNSW
+// configuration the measurements ran on (for the BENCH.md report). GUC hnsw.*
+// are visible only after the pgvector library is loaded on the connection,
+// so the vector query runs first.
 func benchServerInfo(ctx context.Context, pool *pgxpool.Pool) (string, error) {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
@@ -264,10 +264,10 @@ func benchServerInfo(ctx context.Context, pool *pgxpool.Pool) (string, error) {
 	return sb.String(), nil
 }
 
-// sampleBenchQueries детерминированно выбирает query-векторы из корпуса:
-// embeddings с id, кратным stride (запросы — точки того же пространства;
-// стандартный подход для синтетических ANN-бенчмарков, recall считается
-// против точного поиска по тому же корпусу).
+// sampleBenchQueries deterministically picks query vectors from the corpus:
+// embeddings with id divisible by stride (queries are points of the same
+// space; standard approach for synthetic ANN benchmarks, recall is computed
+// against exact search over the same corpus).
 func sampleBenchQueries(ctx context.Context, pool *pgxpool.Pool, n int, corpus benchCorpus) ([][]float64, error) {
 	stride := int(corpus.embeddings) / n
 	if stride < 1 {
@@ -311,10 +311,10 @@ func parseBenchVectorText(s string) ([]float64, error) {
 	return v, nil
 }
 
-// benchExactTopK рассчитывает эталон точного поиска (brute force): seq scan
-// + сортировка по расстоянию, с отключёнными index scan внутри транзакции,
-// чтобы планировщик гарантированно не использовал HNSW. Возвращает top-K id
-// на каждый запрос, латентности и EXPLAIN-план первого запроса.
+// benchExactTopK computes the exact-search reference (brute force): seq scan
+// + sort by distance, with index scans disabled inside the transaction so
+// the planner is guaranteed not to use HNSW. Returns top-K ids per query,
+// latencies, and the EXPLAIN plan of the first query.
 func benchExactTopK(ctx context.Context, pool *pgxpool.Pool, queries [][]float64, topK int) (map[int][]int64, []float64, string, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -461,7 +461,7 @@ func benchHNSWSection(ctx context.Context, w io.Writer, pool *pgxpool.Pool, opts
 		return err
 	}
 	defer conn.Release()
-	// Загружаем pgvector на этом соединении, чтобы GUC hnsw.* стали видны.
+	// Load pgvector on this connection so the hnsw.* GUCs become visible.
 	var dims int
 	if err := conn.QueryRow(ctx, "SELECT vector_dims('[0,0,0]'::vector)").Scan(&dims); err != nil {
 		return err
@@ -496,9 +496,9 @@ func benchHNSWSection(ctx context.Context, w io.Writer, pool *pgxpool.Pool, opts
 	return benchFilteredReport(ctx, w, pool, conn, queries, opts)
 }
 
-// benchFilteredReport показывает поведение фильтрованного ANN: EXPLAIN-планы
-// и число результатов для разной селективности фильтра, включая случай <K
-// и демонстрацию iterative_scan=off.
+// benchFilteredReport shows filtered-ANN behavior: EXPLAIN plans and result
+// counts at different filter selectivity, including the <K case and an
+// iterative_scan=off demo.
 func benchFilteredReport(ctx context.Context, w io.Writer, pool *pgxpool.Pool, conn benchQuerier, queries [][]float64, opts benchOpts) error {
 	var model string
 	if err := pool.QueryRow(ctx, "SELECT embedding_model FROM embeddings LIMIT 1").Scan(&model); err != nil {
@@ -639,10 +639,10 @@ func benchBulkSection(ctx context.Context, w io.Writer, pool *pgxpool.Pool, opts
 	return nil
 }
 
-// benchPackage детерминированно собирает пакет из n записей для бенча
-// загрузки. Ключи уникальны на каждую итерацию (чистый insert-путь),
-// группы фиксированы (group → split инвариант соблюдён), content_hash
-// считается канонической функцией домена.
+// benchPackage deterministically builds a package of n records for the load
+// benchmark. Keys are unique per iteration (pure insert path), groups are
+// fixed (group → split invariant preserved), content_hash is computed with
+// the domain's canonical function.
 func benchPackage(iter, n int) ([]domain.RecordInput, error) {
 	recs := make([]domain.RecordInput, 0, n)
 	for i := 0; i < n; i++ {
@@ -733,8 +733,8 @@ func benchIntersectionSize(a, b []int64) int {
 	return n
 }
 
-// benchPercentile — процентиль методом nearest-rank по отсортированной
-// выборке: ранг = ceil(p/100 * n) (линейная интерполяция не используется).
+// benchPercentile — nearest-rank percentile over a sorted sample:
+// rank = ceil(p/100 * n) (no linear interpolation).
 func benchPercentile(sorted []float64, p float64) float64 {
 	if len(sorted) == 0 {
 		return 0

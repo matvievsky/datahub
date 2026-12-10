@@ -1,11 +1,12 @@
-// Package integration содержит интеграционные и конкурентные тесты
-// прикладного слоя DataHub (фаза 6, PLAN.md «Собственные тесты»).
+// Package integration holds integration and concurrency tests for the
+// DataHub application layer (phase 6, PLAN.md "Own tests").
 //
-// Тесты выполняются против ОТДЕЛЬНОЙ базы datahub_it: TestMain берёт admin
-// DSN из env DATAHUB_IT_ADMIN_URL (создаёт БД при отсутствии), применяет
-// встроенные миграции к DATAHUB_IT_DATABASE_URL и открывает пул. Без env все
-// тесты пропускаются, поэтому голый `go test ./...` остаётся зелёным без
-// Docker (цель make test-int; dev-базы datahub и datahub_test не трогаются).
+// Tests run against a SEPARATE datahub_it database: TestMain takes the admin
+// DSN from env DATAHUB_IT_ADMIN_URL (creates the DB if missing), applies
+// embedded migrations to DATAHUB_IT_DATABASE_URL and opens a pool. Without
+// the env vars all tests are skipped, so a bare `go test ./...` stays green
+// without Docker (target make test-int; dev DBs datahub and datahub_test
+// are untouched).
 package integration
 
 import (
@@ -20,9 +21,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/matvievsky/polygon/internal/adapter/postgres"
-	"github.com/matvievsky/polygon/internal/application"
-	"github.com/matvievsky/polygon/internal/domain"
+	"github.com/matvievsky/datahub/internal/adapter/postgres"
+	"github.com/matvievsky/datahub/internal/application"
+	"github.com/matvievsky/datahub/internal/domain"
 )
 
 var itPool *pgxpool.Pool
@@ -73,8 +74,8 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// requireIT возвращает пул интеграционных тестов или пропускает тест (env не
-// задан — голый `go test ./...` остаётся зелёным без Docker).
+// requireIT returns the integration-test pool or skips the test (env not
+// set — a bare `go test ./...` stays green without Docker).
 func requireIT(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	if itPool == nil {
@@ -83,9 +84,9 @@ func requireIT(t *testing.T) *pgxpool.Pool {
 	return itPool
 }
 
-// resetDB очищает все data-таблицы одним statement (FK-порядок обеспечивает
-// CASCADE; RESTART IDENTITY сбрасывает identity-последовательности).
-// Изоляция suite'ов: тесты не зависят от порядка выполнения внутри пакета.
+// resetDB clears all data tables in one statement (FK order is handled
+// by CASCADE; RESTART IDENTITY resets identity sequences).
+// Suite isolation: tests do not depend on execution order within the package.
 func resetDB(t *testing.T) {
 	t.Helper()
 	pool := requireIT(t)
@@ -119,8 +120,8 @@ func newVersion(t *testing.T, datasetID pgtype.UUID, key string, number int) pgt
 	return id
 }
 
-// makeRecord собирает RecordInput с валидным каноническим content_hash
-// (domain.ContentHash — тот же алгоритм, что у импортёра и HTTP-адаптера).
+// makeRecord builds a RecordInput with a valid canonical content_hash
+// (domain.ContentHash — same algorithm as the importer and HTTP adapter).
 func makeRecord(t *testing.T, versionKey, externalKey, groupKey, split, text string) domain.RecordInput {
 	t.Helper()
 	payload := json.RawMessage(fmt.Sprintf(`{"text":%q}`, text))
@@ -138,8 +139,8 @@ func makeRecord(t *testing.T, versionKey, externalKey, groupKey, split, text str
 	}
 }
 
-// bulkUpsert выполняет RecordBulkUpsert в отдельной транзакции и ведёт себя
-// как HTTP-адаптер: при конфликте или ошибке — полный откат пакета.
+// bulkUpsert runs RecordBulkUpsert in a separate transaction and behaves
+// like the HTTP adapter: on conflict or error — full package rollback.
 func bulkUpsert(t *testing.T, pool *pgxpool.Pool, datasetID, versionID pgtype.UUID, recs []domain.RecordInput) (application.UpsertCounts, *application.ConflictResult, error) {
 	t.Helper()
 	ctx := context.Background()
@@ -153,7 +154,7 @@ func bulkUpsert(t *testing.T, pool *pgxpool.Pool, datasetID, versionID pgtype.UU
 		return counts, conflict, err
 	}
 	if conflict != nil {
-		tx.Rollback(ctx) // пакет отклонён целиком: частичных вставок нет
+		tx.Rollback(ctx) // package rejected entirely: no partial inserts
 		return counts, conflict, nil
 	}
 	if err := tx.Commit(ctx); err != nil {

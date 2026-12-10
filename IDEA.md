@@ -48,7 +48,7 @@ Redis изначально допускался как опция — в ито�
 6. Байтовое точное соответствие canonical JSON: сортировка ключей, `ensure_ascii=False`,
    разделители без пробелов — иначе ложные конфликты при replay.
 
-**Статус.** Публичное репо github.com/matvievsky/polygon. Frozen-основа сдачи — `a8d8735`;
+**Статус.** Публичное репо github.com/matvievsky/datahub. Frozen-основа сдачи — `a8d8735`;
 поверх неё: OpenAPI-контракт (генерация apispec, `/docs`, `/openapi.yaml`), упрощение
 compose до `db` + `datahub` (+ test-профиль) с migrate-on-start, pre-commit хук
 регенерации спеки. Проект функционально завершён; далее — только инженерная гигиена.

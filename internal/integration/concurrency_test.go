@@ -1,9 +1,9 @@
 package integration
 
-// Фаза 6 (PLAN.md «Собственные тесты», concurrency): гонка publish и
-// параллельный bulk одного пакета. Без sleep-магии — барьеры (закрытие
-// канала) для максимальной одновременности; итоговое состояние обязано быть
-// согласованным, дедлоков и partial state не допускается.
+// Phase 6 (PLAN.md "Own tests", concurrency): publish race and parallel
+// bulk of one package. No sleep magic — barriers (channel closes) for
+// maximum simultaneity; the final state must be consistent, no deadlocks
+// and no partial state allowed.
 
 import (
 	"context"
@@ -16,14 +16,14 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/matvievsky/polygon/internal/application"
-	"github.com/matvievsky/polygon/internal/domain"
+	"github.com/matvievsky/datahub/internal/application"
+	"github.com/matvievsky/datahub/internal/domain"
 )
 
-// TestPublishRaceConsistentState: две горутины одновременно публикуют одну
-// draft-версию. Допустимы оба успеха (идемпотентность) ИЛИ один успех + одна
-// ошибка; итог согласован: версия published, record_count и version_checksum
-// совпадают с независимо вычисленным эталоном.
+// TestPublishRaceConsistentState: two goroutines publish one draft
+// version simultaneously. Both successes (idempotency) OR one success +
+// one error are allowed; the result is consistent: version published,
+// record_count and version_checksum match an independently computed reference.
 func TestPublishRaceConsistentState(t *testing.T) {
 	pool := requireIT(t)
 	resetDB(t)
@@ -49,7 +49,7 @@ func TestPublishRaceConsistentState(t *testing.T) {
 			wg.Add(1)
 			go func(g int) {
 				defer wg.Done()
-				<-start // барьер: максимальная одновременность
+				<-start // barrier: maximum simultaneity
 				results[g], errs[g] = application.PublishVersion(ctx, pool, vid)
 			}(g)
 		}
@@ -72,7 +72,7 @@ func TestPublishRaceConsistentState(t *testing.T) {
 			t.Fatalf("iter %d: successful publishes disagree on checksum: %s vs %s", iter, results[0].VersionChecksum, results[1].VersionChecksum)
 		}
 
-		// Итог согласован с независимо вычисленным checksum.
+		// Result is consistent with the independently computed checksum.
 		var status string
 		var count int64
 		var checksum string
@@ -99,9 +99,9 @@ func TestPublishRaceConsistentState(t *testing.T) {
 	}
 }
 
-// checksumOf независимо пересчитывает record_count и version_checksum
-// (sha256-hex по строкам "external_key|content_hash\n", отсортированным по
-// external_key COLLATE "C") — эталон для гонки publish.
+// checksumOf independently recomputes record_count and version_checksum
+// (sha256-hex over "external_key|content_hash\n" lines sorted by
+// external_key COLLATE "C") — reference for the publish race.
 func checksumOf(t *testing.T, pool *pgxpool.Pool, versionID pgtype.UUID) (int64, string) {
 	t.Helper()
 	rows, err := pool.Query(context.Background(),
@@ -129,9 +129,9 @@ func checksumOf(t *testing.T, pool *pgxpool.Pool, versionID pgtype.UUID) (int64,
 	return n, hex.EncodeToString(h.Sum(nil))
 }
 
-// TestParallelBulkNoDuplicates: две горутины одновременно загружают один
-// пакет из 100 записей. Итог: ровно 100 строк без дублей, counts каждой
-// корутины покрывают весь пакет, partial state нет.
+// TestParallelBulkNoDuplicates: two goroutines load one package of 100
+// records simultaneously. Result: exactly 100 rows without duplicates,
+// each goroutine's counts cover the whole package, no partial state.
 func TestParallelBulkNoDuplicates(t *testing.T) {
 	pool := requireIT(t)
 	resetDB(t)
@@ -161,7 +161,7 @@ func TestParallelBulkNoDuplicates(t *testing.T) {
 			wg.Add(1)
 			go func(g int) {
 				defer wg.Done()
-				<-start // барьер: максимальная одновременность
+				<-start // barrier: maximum simultaneity
 				tx, err := pool.Begin(ctx)
 				if err != nil {
 					results[g].err = err
@@ -172,7 +172,7 @@ func TestParallelBulkNoDuplicates(t *testing.T) {
 				case err != nil:
 					tx.Rollback(ctx)
 				case conflict != nil:
-					tx.Rollback(ctx) // пакет отклонён целиком
+					tx.Rollback(ctx) // package rejected entirely
 				default:
 					err = tx.Commit(ctx)
 				}
@@ -195,8 +195,8 @@ func TestParallelBulkNoDuplicates(t *testing.T) {
 			}
 		}
 
-		// Ровно 100 строк, без дублей, без partial state: каждый хэш — из
-		// пакета (пост-проверка в RecordBulkUpsert это гарантирует).
+		// Exactly 100 rows, no duplicates, no partial state: every hash comes
+		// from the package (the post-check in RecordBulkUpsert guarantees this).
 		var rows, distinct int
 		if err := pool.QueryRow(ctx,
 			`SELECT count(*), count(DISTINCT external_key) FROM records WHERE version_id = $1`, vid).Scan(&rows, &distinct); err != nil {

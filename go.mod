@@ -1,4 +1,4 @@
-module github.com/matvievsky/polygon
+module github.com/matvievsky/datahub
 
 go 1.27
 

@@ -6,15 +6,15 @@ __pycache__/
 venv/
 .pytest_cache/
 
-# Локальные секретные окружения
+# Local secret environments
 .env
 
-# Датасет: воспроизводится генератором (см. README), не коммитим
+# Dataset: reproducible via the generator (see README), not committed
 data/*.json
 data/*.jsonl
 data/bench/
 
-# Системное/временное
+# System/temporary
 .DS_Store
 *.log
 

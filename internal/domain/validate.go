@@ -7,14 +7,14 @@ import (
 	"strings"
 )
 
-// Коды ошибок прикладного уровня (соответствуют HTTP-кодам из README).
+// Application-level error codes (match the HTTP codes from README).
 const (
-	CodeValidation = 422 // невалидные данные: пакет не записывается
-	CodeConflict   = 409 // конфликт ключей / попытка правки опубликованной версии
-	CodeNotFound   = 404 // сущность не найдена
+	CodeValidation = 422 // invalid data: package not written
+	CodeConflict   = 409 // key conflict / attempt to edit a published version
+	CodeNotFound   = 404 // entity not found
 )
 
-// AppError — ошибка прикладного уровня с HTTP-кодом.
+// AppError — application-level error with an HTTP code.
 type AppError struct {
 	Code    int
 	Message string
@@ -28,12 +28,12 @@ func (e *AppError) Error() string {
 	return fmt.Sprintf("[%d] %s: %s", e.Code, e.Message, strings.Join(e.Details, "; "))
 }
 
-// ValidationError — невалидные данные (422).
+// ValidationError — invalid data (422).
 func ValidationError(format string, args ...any) *AppError {
 	return &AppError{Code: CodeValidation, Message: fmt.Sprintf(format, args...)}
 }
 
-// ConflictError — конфликт (409): ключ уже существует с другим содержимым.
+// ConflictError — conflict (409): key already exists with different content.
 func ConflictError(conflicts []ConflictDetail) *AppError {
 	details := make([]string, 0, len(conflicts))
 	for _, c := range conflicts {
@@ -42,20 +42,20 @@ func ConflictError(conflicts []ConflictDetail) *AppError {
 	return &AppError{Code: CodeConflict, Message: "bulk upsert conflict", Details: details}
 }
 
-// ConflictDetail — описание одного конфликта ключей.
+// ConflictDetail — description of one key conflict.
 type ConflictDetail struct {
 	ExternalKey  string
-	ExpectedHash string // хэш из пакета
-	ActualHash   string // хэш существующей записи
+	ExpectedHash string // hash from the package
+	ActualHash   string // hash of the existing record
 }
 
-// EmbeddingDimension — фиксированная размерность векторов (схема: vector(384)).
+// EmbeddingDimension — fixed vector dimension (schema: vector(384)).
 const EmbeddingDimension = 384
 
-// ValidSplits — допустимые значения split (CHECK-ограничение схемы).
+// ValidSplits — allowed split values (schema CHECK constraint).
 var ValidSplits = map[string]bool{"train": true, "val": true, "test": true}
 
-// RecordInput — запись из JSONL-потока импорта (или HTTP-пакета).
+// RecordInput — a record from the import JSONL stream (or HTTP package).
 type RecordInput struct {
 	VersionKey  string          `json:"version_key"`
 	ExternalKey string          `json:"external_key"`
@@ -65,7 +65,7 @@ type RecordInput struct {
 	Payload     json.RawMessage `json:"payload"`
 }
 
-// AnnotationInput — аннотация из JSONL-потока.
+// AnnotationInput — an annotation from the JSONL stream.
 type AnnotationInput struct {
 	VersionKey     string          `json:"version_key"`
 	ExternalKey    string          `json:"external_key"`
@@ -73,10 +73,10 @@ type AnnotationInput struct {
 	AnnotationType string          `json:"annotation_type"`
 	Value          json.RawMessage `json:"value"`
 	Annotator      string          `json:"annotator"`
-	Confidence     json.Number     `json:"confidence"` // может отсутствовать (nil)
+	Confidence     json.Number     `json:"confidence"` // may be absent (nil)
 }
 
-// EmbeddingInput — эмбеддинг из JSONL-потока.
+// EmbeddingInput — an embedding from the JSONL stream.
 type EmbeddingInput struct {
 	VersionKey     string    `json:"version_key"`
 	ExternalKey    string    `json:"external_key"`
@@ -84,12 +84,12 @@ type EmbeddingInput struct {
 	Vector         []float64 `json:"vector"`
 }
 
-// ValidateRecord проверяет запись по правилам §5 ТЗ:
-// обязательные поля, split из {train,val,test}, payload — JSON-объект
-// с непустым текстовым полем text, content_hash — корректный SHA-256
-// от канонического JSON {group_key, split, payload}, а также инвариант
-// «group_key → один split» по уже известным соответствиям (таблица groups
-// и более ранние записи пакетов/импорта).
+// ValidateRecord checks a record against §5 of the spec:
+// required fields, split from {train,val,test}, payload — a JSON object
+// with a non-empty text field, content_hash — a valid SHA-256 of the
+// canonical JSON {group_key, split, payload}, plus the
+// "group_key → one split" invariant over known mappings (groups table
+// and earlier records of packages/import).
 func ValidateRecord(r RecordInput, knownGroups map[string]string) error {
 	if strings.TrimSpace(r.ExternalKey) == "" {
 		return ValidationError("record: external_key is required")
@@ -130,9 +130,9 @@ func ValidateRecord(r RecordInput, knownGroups map[string]string) error {
 	return nil
 }
 
-// ValidateAnnotation проверяет аннотацию: обязательные ключевые поля,
-// корректный JSON value и confidence в диапазоне [0, 1] (правила §5 ТЗ,
-// CHECK-ограничение ck_annotations_confidence).
+// ValidateAnnotation checks an annotation: required key fields,
+// valid JSON value and confidence in [0, 1] (§5 of the spec,
+// CHECK constraint ck_annotations_confidence).
 func ValidateAnnotation(a AnnotationInput) error {
 	if strings.TrimSpace(a.AnnotationKey) == "" {
 		return ValidationError("annotation: annotation_key is required")
@@ -164,9 +164,9 @@ func ValidateAnnotation(a AnnotationInput) error {
 	return nil
 }
 
-// ValidateEmbedding проверяет эмбеддинг: размерность ровно 384,
-// все компоненты конечны, нулевой вектор отклоняется (правила §5 ТЗ;
-// CHECK-ограничение ck_embeddings_dims и требование конечных чисел).
+// ValidateEmbedding checks an embedding: exactly 384 dimensions,
+// all components finite, zero vector rejected (§5 of the spec;
+// CHECK constraint ck_embeddings_dims and the finite-numbers requirement).
 func ValidateEmbedding(e EmbeddingInput) error {
 	if strings.TrimSpace(e.ExternalKey) == "" {
 		return ValidationError("embedding: external_key is required")

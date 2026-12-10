@@ -11,12 +11,12 @@ import (
 	"testing"
 )
 
-// parityFixture — строка testdata/hash_parity.jsonl: Go-хэш должен побайтово
-// совпадать с Python-эталоном (tests/helpers.py, content_hash).
+// parityFixture — line from testdata/hash_parity.jsonl: the Go hash must
+// match the Python reference byte-for-byte (tests/helpers.py, content_hash).
 type parityFixture struct {
 	GroupKey    string `json:"group_key"`
 	Split       string `json:"split"`
-	PayloadJSON string `json:"payload_json"` // строка с JSON payload
+	PayloadJSON string `json:"payload_json"` // string with the JSON payload
 	Hash        string `json:"hash"`
 	Canonical   string `json:"canonical"`
 }
@@ -45,9 +45,9 @@ func loadParityFixtures(t *testing.T) []parityFixture {
 	return out
 }
 
-// TestContentHashFixtures сверяет Go-хэш и каноническую строку с Python-эталоном
-// на фикстурах (включая non-ASCII, вложенный payload, escape-последовательности,
-// float-формы, bigint и пустой payload).
+// TestContentHashFixtures compares the Go hash and canonical string with
+// the Python reference on fixtures (incl. non-ASCII, nested payload,
+// escape sequences, float forms, bigint and empty payload).
 func TestContentHashFixtures(t *testing.T) {
 	for i, f := range loadParityFixtures(t) {
 		got, err := ContentHash(f.GroupKey, f.Split, json.RawMessage(f.PayloadJSON))
@@ -74,10 +74,10 @@ func TestContentHashFixtures(t *testing.T) {
 	}
 }
 
-// TestContentHashPythonParity — живая сверка с Python-эталоном: функция
-// content_hash из tests/helpers.py вычисляет хэши для тех же кейсов
-// (фикстуры + дополнительные: non-ASCII, вложенность, float-формы, bigint,
-// управляющие символы, unicode-ключи). Go-хэш должен совпасть побайтово.
+// TestContentHashPythonParity — live check against the Python reference:
+// content_hash from tests/helpers.py computes hashes for the same cases
+// (fixtures + extra: non-ASCII, nesting, float forms, bigint,
+// control chars, unicode keys). The Go hash must match byte-for-byte.
 func TestContentHashPythonParity(t *testing.T) {
 	py, err := exec.LookPath("python3")
 	if err != nil {
@@ -113,8 +113,8 @@ func TestContentHashPythonParity(t *testing.T) {
 	for _, c := range cases {
 		gk, _ := json.Marshal(c.group)
 		sp, _ := json.Marshal(c.split)
-		// payload — валидный JSON-текст; кодируем строкой, чтобы строка кейса
-		// осталась валидным JSON даже с управляющими символами внутри
+		// payload — valid JSON text; encoded as a string so the case line
+		// stays valid JSON even with control characters inside
 		pj, err := json.Marshal(c.payload)
 		if err != nil {
 			t.Fatalf("marshal payload: %v", err)
@@ -129,7 +129,7 @@ sys.path.insert(0, sys.argv[1])
 try:
     importlib.import_module("helpers")
 except ImportError:
-    # helpers.py может тянуть requests — подставляем заглушку для сверки хэша
+    # helpers.py may pull in requests — substitute a stub for the hash check
     sys.modules["requests"] = types.ModuleType("requests")
     importlib.import_module("helpers")
 from helpers import content_hash
@@ -165,7 +165,7 @@ for line in open(sys.argv[2], encoding="utf-8"):
 	}
 }
 
-// TestFormatPythonFloat — форматирование float64 как Python repr().
+// TestFormatPythonFloat — float64 formatting like Python repr().
 func TestFormatPythonFloat(t *testing.T) {
 	cases := []struct {
 		in   float64
@@ -208,16 +208,16 @@ type invalidWrapper struct {
 	Target string          `json:"target"`
 }
 
-// TestValidateInvalidExamples — все 9 примеров из testdata/invalid_examples.jsonl
-// (копия data/invalid_examples.jsonl) должны быть отклонены валидацией (§5 ТЗ)
-// с кодом 422.
+// TestValidateInvalidExamples — all 9 examples from
+// testdata/invalid_examples.jsonl (copy of data/invalid_examples.jsonl)
+// must be rejected by validation (§5 of the spec) with code 422.
 func TestValidateInvalidExamples(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "invalid_examples.jsonl"))
 	if err != nil {
 		t.Fatalf("read invalid examples: %v", err)
 	}
-	// Каноническое соответствие group→split из seed-датасета: INC-0000000 → train
-	// (в v1 и v2). Нужно, чтобы валидатор-detектил cross_version_split_leak.
+	// Canonical group→split mapping from the seed dataset: INC-0000000 → train
+	// (in v1 and v2). Needed so the validator detects cross_version_split_leak.
 	knownGroups := map[string]string{"INC-0000000": "train"}
 	rejected, total := 0, 0
 	for i, line := range strings.Split(string(raw), "\n") {
@@ -278,8 +278,8 @@ func TestValidateInvalidExamples(t *testing.T) {
 	t.Logf("invalid examples rejected: %d/%d", rejected, total)
 }
 
-// TestValidateRecordValid — корректная запись проходит валидацию; утечка split
-// по известному group_key отклоняется.
+// TestValidateRecordValid — a correct record passes validation; a split
+// leak via a known group_key is rejected.
 func TestValidateRecordValid(t *testing.T) {
 	payload := json.RawMessage(`{"text":"hello","n":1}`)
 	h, err := ContentHash("g1", "train", payload)
@@ -298,7 +298,7 @@ func TestValidateRecordValid(t *testing.T) {
 	}
 }
 
-// TestValidateBoundaries — граничные правила §5 ТЗ.
+// TestValidateBoundaries — boundary rules of §5 of the spec.
 func TestValidateBoundaries(t *testing.T) {
 	payload := json.RawMessage(`{"text":"x"}`)
 	h, err := ContentHash("g1", "train", payload)

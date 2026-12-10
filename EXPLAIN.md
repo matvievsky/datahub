@@ -1,6 +1,6 @@
 # EXPLAIN (ANALYZE, BUFFERS) — DataHub, фаза 4 (ТП §8)
 
-**Окружение**: PostgreSQL 18 + pgvector (Docker, контейнер `polygon-db-1`), dev-БД `datahub`:
+**Окружение**: PostgreSQL 18 + pgvector (Docker, контейнер `datahub-db-1`), dev-БД `datahub`:
 50000 записей / 35360 аннотаций / 10000 эмбеддингов (vector(384)); v1 — published (40000),
 v2 — draft (10000). Дата прогонов: 2026-12-09. Все запросы — read-only.
 

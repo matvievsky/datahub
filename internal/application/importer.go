@@ -14,10 +14,10 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/matvievsky/polygon/internal/domain"
+	"github.com/matvievsky/datahub/internal/domain"
 )
 
-// InvalidRow — отклонённая строка входного JSONL (отчёт CLI-импортёра).
+// InvalidRow — a rejected input JSONL line (CLI importer report).
 type InvalidRow struct {
 	File   string `json:"file"`
 	Line   int    `json:"line"`
@@ -25,7 +25,7 @@ type InvalidRow struct {
 	Reason string `json:"reason"`
 }
 
-// VersionImportResult — состояние версии после импорта.
+// VersionImportResult — version state after import.
 type VersionImportResult struct {
 	VersionKey      string `json:"version_key"`
 	Status          string `json:"status"`
@@ -33,7 +33,7 @@ type VersionImportResult struct {
 	VersionChecksum string `json:"version_checksum,omitempty"`
 }
 
-// ImportReport — итог импорта каталога данных.
+// ImportReport — result of importing a data directory.
 type ImportReport struct {
 	DatasetKey  string                `json:"dataset_key"`
 	Versions    []VersionImportResult `json:"versions"`
@@ -43,7 +43,7 @@ type ImportReport struct {
 	Invalid     []InvalidRow          `json:"invalid_rows"`
 }
 
-// PackageResult — результат применения replay-пакета к одной версии.
+// PackageResult — result of applying a replay package to one version.
 type PackageResult struct {
 	VersionKey string          `json:"version_key"`
 	Counts     UpsertCounts    `json:"counts"`
@@ -57,7 +57,7 @@ const (
 	scanMaxLine          = 8 << 20
 )
 
-// datasetSpec — описание датасета из datasets.json.
+// datasetSpec — dataset description from datasets.json.
 type datasetSpec struct {
 	DatasetKey  string `json:"dataset_key"`
 	Name        string `json:"name"`
@@ -65,7 +65,7 @@ type datasetSpec struct {
 	TaskType    string `json:"task_type"`
 }
 
-// versionSpec — описание версии из datasets.json.
+// versionSpec — version description from datasets.json.
 type versionSpec struct {
 	VersionKey         string `json:"version_key"`
 	DatasetKey         string `json:"dataset_key"`
@@ -79,21 +79,20 @@ type datasetsFile struct {
 	Versions []versionSpec `json:"versions"`
 }
 
-// recordKey — ключ записи в отображении (version_key, external_key) → record_id.
+// recordKey — record key in the mapping (version_key, external_key) → record_id.
 type recordKey struct {
 	VersionKey  string
 	ExternalKey string
 }
 
-// ImportDataDir импортирует каталог данных (datasets.json + records/annotations/
-// embeddings JSONL) в БД. Идемпотентен: повторный запуск не увеличивает
-// количество строк (существующие ключи классифицируются как skipped).
+// ImportDataDir imports a data directory (datasets.json + records/annotations/
+// embeddings JSONL) into the DB. Idempotent: re-running does not grow row
+// counts (existing keys are classified as skipped).
 //
-// Порядок (ТЗ §6): datasets + версии как draft → records → маппинг
-// (version_key, external_key) → record_id → annotations → embeddings →
-// публикация версий с desired_final_status="published" (v1), остальные
-// остаются draft (v2). Файлы обрабатываются потоково (по строкам/чанкам),
-// весь файл в память не загружается.
+// Order (spec §6): datasets + versions as draft → records → groups mapping →
+// publishing versions with desired_final_status="published" (v1); the rest
+// stay draft (v2). Files are processed streaming (per line/chunk); the
+// whole file is never loaded into memory.
 func ImportDataDir(ctx context.Context, pool *pgxpool.Pool, dataDir string) (*ImportReport, error) {
 	raw, err := os.ReadFile(filepath.Join(dataDir, "datasets.json"))
 	if err != nil {
@@ -157,8 +156,8 @@ func ImportDataDir(ctx context.Context, pool *pgxpool.Pool, dataDir string) (*Im
 	return report, nil
 }
 
-// ensureDatasetAndVersions идемпотентно создаёт датасет и версии (status='draft');
-// существующие строки не изменяются (ON CONFLICT DO NOTHING).
+// ensureDatasetAndVersions idempotently creates the dataset and versions
+// (status='draft'); existing rows are untouched (ON CONFLICT DO NOTHING).
 func ensureDatasetAndVersions(ctx context.Context, pool *pgxpool.Pool, ds datasetSpec, versions []versionSpec) (pgtype.UUID, map[string]pgtype.UUID, error) {
 	var datasetID pgtype.UUID
 	err := pool.QueryRow(ctx,
@@ -191,7 +190,7 @@ func ensureDatasetAndVersions(ctx context.Context, pool *pgxpool.Pool, ds datase
 	return datasetID, versionIDs, nil
 }
 
-// loadKnownGroups — каноническое соответствие group_key → split из таблицы groups.
+// loadKnownGroups — canonical group_key → split mapping from the groups table.
 func loadKnownGroups(ctx context.Context, pool *pgxpool.Pool, datasetID pgtype.UUID) (map[string]string, error) {
 	rows, err := pool.Query(ctx, `SELECT group_key, split FROM groups WHERE dataset_id = $1`, datasetID)
 	if err != nil {
@@ -214,9 +213,9 @@ func loadKnownGroups(ctx context.Context, pool *pgxpool.Pool, datasetID pgtype.U
 	return out, nil
 }
 
-// importRecords потоково читает records.jsonl, валидирует строки (§5 ТЗ),
-// классифицирует через RecordBulkUpsert и вставляет чанками по версии.
-// Конфликт в пакете → ошибка 409 (чанк откатывается целиком).
+// importRecords streams records.jsonl, validates rows (§5 of the spec),
+// classifies via RecordBulkUpsert and inserts per version in chunks.
+// A conflict in a package → 409 error (the chunk rolls back entirely).
 func importRecords(ctx context.Context, pool *pgxpool.Pool, datasetID pgtype.UUID, versionIDs map[string]pgtype.UUID,
 	dataDir string, knownGroups map[string]string, invalid *[]InvalidRow, totals *UpsertCounts) error {
 	f, err := os.Open(filepath.Join(dataDir, "records.jsonl"))
@@ -240,7 +239,7 @@ func importRecords(ctx context.Context, pool *pgxpool.Pool, datasetID pgtype.UUI
 			return fmt.Errorf("import: records %s: %w", vk, err)
 		}
 		if conflict != nil {
-			tx.Rollback(ctx) // полный откат пакета: частичных вставок нет
+			tx.Rollback(ctx) // full package rollback: no partial inserts
 			details := make([]domain.ConflictDetail, 0, len(conflict.Details))
 			for _, d := range conflict.Details {
 				details = append(details, domain.ConflictDetail{
@@ -301,8 +300,8 @@ func importRecords(ctx context.Context, pool *pgxpool.Pool, datasetID pgtype.UUI
 	return nil
 }
 
-// loadRecordMapping — отображение (version_key, external_key) → record_id
-// для всех записей датасета (нужно для ссылок аннотаций и эмбеддингов).
+// loadRecordMapping — (version_key, external_key) → record_id mapping for
+// all dataset records (needed for annotation and embedding references).
 func loadRecordMapping(ctx context.Context, pool *pgxpool.Pool, datasetID pgtype.UUID) (map[recordKey]int64, error) {
 	rows, err := pool.Query(ctx,
 		`SELECT v.version_key, r.external_key, r.id FROM records r
@@ -328,8 +327,8 @@ func loadRecordMapping(ctx context.Context, pool *pgxpool.Pool, datasetID pgtype
 	return out, nil
 }
 
-// importAnnotations потоково читает annotations.jsonl, валидирует, разрешает
-// ссылку на запись и вставляет чанками (идемпотентно по annotation_key).
+// importAnnotations streams annotations.jsonl, validates, resolves the
+// record reference and inserts in chunks (idempotent by annotation_key).
 func importAnnotations(ctx context.Context, pool *pgxpool.Pool, mapping map[recordKey]int64,
 	dataDir string, invalid *[]InvalidRow, totals *UpsertCounts) error {
 	f, err := os.Open(filepath.Join(dataDir, "annotations.jsonl"))
@@ -404,9 +403,9 @@ func importAnnotations(ctx context.Context, pool *pgxpool.Pool, mapping map[reco
 	return flush()
 }
 
-// importEmbeddings потоково читает embeddings.jsonl, валидирует (§5 ТЗ:
-// 384 измерения, конечные числа, ненулевой вектор), разрешает ссылку на
-// запись и вставляет чанками (идемпотентно по pair record_id+model).
+// importEmbeddings streams embeddings.jsonl, validates (§5 of the spec:
+// 384 dimensions, finite numbers, non-zero vector), resolves the record
+// reference and inserts in chunks (idempotent by record_id+model pair).
 func importEmbeddings(ctx context.Context, pool *pgxpool.Pool, mapping map[recordKey]int64,
 	dataDir string, invalid *[]InvalidRow, totals *UpsertCounts) error {
 	f, err := os.Open(filepath.Join(dataDir, "embeddings.jsonl"))
@@ -473,8 +472,8 @@ func importEmbeddings(ctx context.Context, pool *pgxpool.Pool, mapping map[recor
 	return flush()
 }
 
-// formatVector — текстовый литерал вектора для каста ::vector
-// (PostgreSQL vector_in принимает обычный десятичный формат).
+// formatVector — text vector literal for the ::vector cast
+// (PostgreSQL vector_in accepts plain decimal format).
 func formatVector(v []float64) string {
 	parts := make([]string, len(v))
 	for i, x := range v {
@@ -483,10 +482,10 @@ func formatVector(v []float64) string {
 	return "[" + strings.Join(parts, ",") + "]"
 }
 
-// ReplayFile применяет JSONL-пакет записей (поле version_key у каждой
-// строки) к версиям. Каждая версия — один пакет в одной транзакции:
-// любой конфликт → 409 + полный откат пакета (частичных вставок нет).
-// Невалидные строки пакета → ошибка до применения.
+// ReplayFile applies a JSONL records package (each row carries version_key)
+// to versions. Each version is one package in one transaction: any
+// conflict → 409 + full package rollback (no partial inserts).
+// Invalid rows → error before applying.
 func ReplayFile(ctx context.Context, pool *pgxpool.Pool, path string) ([]PackageResult, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -579,7 +578,7 @@ func ReplayFile(ctx context.Context, pool *pgxpool.Pool, path string) ([]Package
 			return nil, fmt.Errorf("replay: version %s: %w", vk, err)
 		}
 		if conflict != nil {
-			tx.Rollback(ctx) // 409: пакет отклонён целиком, частичных вставок нет
+			tx.Rollback(ctx) // 409: package rejected entirely, no partial inserts
 			results = append(results, PackageResult{VersionKey: vk, Counts: conflict.Counts, Conflict: conflict})
 			continue
 		}

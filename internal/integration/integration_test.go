@@ -1,14 +1,13 @@
 package integration
 
-// Фаза 6 (PLAN.md «Собственные тесты», интеграция): поведение прикладного
-// слоя на реальной БД — идемпотентность bulk, откат конфликтного пакета,
-// иммутабельность published, group→split между версиями, keyset-пагинация,
-// экспорт, векторный поиск, повторный импорт.
+// Phase 6 (PLAN.md "Own tests", integration): application-layer behaviour on
+// a real DB — bulk idempotency, conflicting-package rollback, published
+// immutability, group→split across versions, keyset pagination, export,
+// vector search, re-import.
 //
-// Пагинация/экспорт/поиск проверяются через настоящие HTTP-обработчики
-// in-process (httptest.Server): реальный роутер, без внешнего порта —
-// флакки port-forward'а не возникают, HTTP-контракт дополнительно покрыт
-// открытыми pytest.
+// Pagination/export/search run through real in-process HTTP handlers
+// (httptest.Server): real router, no external port — no port-forward flakes;
+// the HTTP contract is additionally covered by the open pytest.
 
 import (
 	"context"
@@ -27,14 +26,14 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	httpadapter "github.com/matvievsky/polygon/internal/adapter/http"
-	"github.com/matvievsky/polygon/internal/application"
-	"github.com/matvievsky/polygon/internal/config"
-	"github.com/matvievsky/polygon/internal/domain"
+	httpadapter "github.com/matvievsky/datahub/internal/adapter/http"
+	"github.com/matvievsky/datahub/internal/application"
+	"github.com/matvievsky/datahub/internal/config"
+	"github.com/matvievsky/datahub/internal/domain"
 )
 
-// apiServer поднимает настоящий роутер in-process (httptest — без внешнего
-// порта; логи гасятся, чтобы не засорять вывод тестов).
+// apiServer starts a real router in-process (httptest — no external port;
+// logs are silenced to keep test output clean).
 func apiServer(t *testing.T, pool *pgxpool.Pool) *httptest.Server {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -88,8 +87,8 @@ func recordID(t *testing.T, pool *pgxpool.Pool, versionID pgtype.UUID, externalK
 }
 
 // ---------------------------------------------------------------------------
-// 1. Идемпотентность bulk: повторный тот же пакет → skipped=N, inserted=0,
-//    conflicts=0, БД не растёт.
+// 1. Bulk idempotency: re-sending the same package → skipped=N, inserted=0,
+//    conflicts=0, the DB does not grow.
 // ---------------------------------------------------------------------------
 
 func TestBulkIdempotent(t *testing.T) {
@@ -115,7 +114,7 @@ func TestBulkIdempotent(t *testing.T) {
 		t.Fatalf("rows = %d, want %d", got, n)
 	}
 
-	// Повторный тот же пакет: все ключи classified как skipped, записей нет.
+	// Re-sending the same package: all keys classified as skipped, no records written.
 	counts, conflict, err = bulkUpsert(t, pool, ds, v1, recs)
 	if err != nil || conflict != nil {
 		t.Fatalf("second bulk: err=%v conflict=%v", err, conflict)
@@ -129,7 +128,7 @@ func TestBulkIdempotent(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Rollback конфликтного пакета: любой конфликт → 0 вставок из всего пакета.
+// 2. Conflicting-package rollback: any conflict → 0 inserts from the whole package.
 // ---------------------------------------------------------------------------
 
 func TestBulkConflictRollsBackWholePackage(t *testing.T) {
@@ -148,8 +147,8 @@ func TestBulkConflictRollsBackWholePackage(t *testing.T) {
 	}
 	storedK2 := base[1].ContentHash
 
-	// Пакет: k1/k3 без изменений (skipped), k2 с другим содержимым
-	// (конфликт), k4 новая. Любой конфликт → откат всего пакета.
+	// Package: k1/k3 unchanged (skipped), k2 with different content (conflict),
+	// k4 new. Any conflict → rollback of the whole package.
 	conflicting := append(append([]domain.RecordInput{}, base[0]),
 		makeRecord(t, "v1", "k2", "G2", "train", "two MODIFIED"),
 		base[2],
@@ -168,7 +167,7 @@ func TestBulkConflictRollsBackWholePackage(t *testing.T) {
 	if counts.Conflicts != 1 || counts.Skipped != 2 || counts.Inserted != 0 {
 		t.Fatalf("counts = %+v, want conflicts=1 skipped=2 inserted=0", counts)
 	}
-	// Полный откат: k4 отсутствует, хэш k2 не изменился, всего 3 строки.
+	// Full rollback: k4 absent, k2 hash unchanged, 3 rows total.
 	if got := countRows(t, pool, `SELECT count(*) FROM records WHERE version_id = $1`, v1); got != 3 {
 		t.Fatalf("rows = %d, want 3 (package rolled back)", got)
 	}
@@ -186,8 +185,8 @@ func TestBulkConflictRollsBackWholePackage(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Иммутабельность published: после publish bulk/annotations/embeddings →
-//    ошибка (триггеры БД); идентичный пакет (только skipped) проходит.
+// 3. Published immutability: after publish, bulk/annotations/embeddings →
+//    error (DB triggers); an identical package (skipped only) passes.
 // ---------------------------------------------------------------------------
 
 func TestPublishedVersionImmutable(t *testing.T) {
@@ -213,7 +212,7 @@ func TestPublishedVersionImmutable(t *testing.T) {
 		t.Fatalf("published state = %+v", st)
 	}
 
-	// Идемпотентный re-publish: без ошибки, состояние не меняется.
+	// Idempotent re-publish: no error, state unchanged.
 	st2, err := application.PublishVersion(ctx, pool, v1)
 	if err != nil {
 		t.Fatalf("re-publish: %v", err)
@@ -222,7 +221,7 @@ func TestPublishedVersionImmutable(t *testing.T) {
 		t.Fatalf("re-publish state = %+v (want published/%s)", st2, st.VersionChecksum)
 	}
 
-	// Новая запись в published-версию → триггер БД отклоняет.
+	// New record into a published version → the DB trigger rejects.
 	newRec := makeRecord(t, "v1", "k-new", "G-new", "train", "should fail")
 	if _, _, err := bulkUpsert(t, pool, ds, v1, []domain.RecordInput{newRec}); err == nil {
 		t.Fatal("bulk into published version succeeded, want trigger error")
@@ -230,7 +229,7 @@ func TestPublishedVersionImmutable(t *testing.T) {
 		t.Errorf("bulk error = %v, want 'published version is immutable'", err)
 	}
 
-	// Идентичный пакет (все skipped, записи нет) — на уровне приложения проходит.
+	// Identical package (all skipped, no records) — passes at the application level.
 	counts, conflict, err := bulkUpsert(t, pool, ds, v1, recs)
 	if err != nil || conflict != nil {
 		t.Fatalf("identical bulk: err=%v conflict=%v", err, conflict)
@@ -239,7 +238,7 @@ func TestPublishedVersionImmutable(t *testing.T) {
 		t.Fatalf("identical bulk counts = %+v, want 0/5", counts)
 	}
 
-	// Аннотация в запись published-версии → триггер.
+	// Annotation into a published-version record → trigger.
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
@@ -256,7 +255,7 @@ func TestPublishedVersionImmutable(t *testing.T) {
 		t.Errorf("annotation insert error = %v, want 'published version is immutable'", err)
 	}
 
-	// Эмбеддинг в запись published-версии → триггер.
+	// Embedding into a published-version record → trigger.
 	vec := make([]float64, domain.EmbeddingDimension)
 	vec[0] = 1
 	tx, err = pool.Begin(ctx)
@@ -273,7 +272,7 @@ func TestPublishedVersionImmutable(t *testing.T) {
 		t.Errorf("embedding insert error = %v, want 'published version is immutable'", err)
 	}
 
-	// Прямой SQL: UPDATE/DELETE записи и откат статуса версии — под триггером.
+	// Direct SQL: record UPDATE/DELETE and version status rollback — under trigger.
 	if _, err := pool.Exec(ctx, `UPDATE records SET split = 'val' WHERE version_id = $1 AND external_key = 'k0'`, v1); err == nil || !strings.Contains(err.Error(), "immutable") {
 		t.Errorf("record update error = %v, want trigger error", err)
 	}
@@ -284,7 +283,7 @@ func TestPublishedVersionImmutable(t *testing.T) {
 		t.Errorf("version status revert error = %v, want trigger error", err)
 	}
 
-	// Состояние цело: 5 записей, версия published с тем же checksum.
+	// State intact: 5 records, version published with the same checksum.
 	if got := countRows(t, pool, `SELECT count(*) FROM records WHERE version_id = $1`, v1); got != 5 {
 		t.Fatalf("rows = %d, want 5", got)
 	}
@@ -298,8 +297,8 @@ func TestPublishedVersionImmutable(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 4. group→split между версиями: first-writer-wins; валидация и publish
-//    отклоняют смену split для уже занятой группы.
+// 4. group→split across versions: first-writer-wins; validation and publish
+//    reject a split change for an already-claimed group.
 // ---------------------------------------------------------------------------
 
 func TestGroupSplitFirstWriterWins(t *testing.T) {
@@ -310,7 +309,7 @@ func TestGroupSplitFirstWriterWins(t *testing.T) {
 	v1 := newVersion(t, ds, "v1", 1)
 	v2 := newVersion(t, ds, "v2", 2)
 
-	// v1: группа G1 → train (first writer).
+	// v1: group G1 → train (first writer).
 	if _, _, err := bulkUpsert(t, pool, ds, v1, []domain.RecordInput{
 		makeRecord(t, "v1", "k1", "G1", "train", "one"),
 		makeRecord(t, "v1", "k2", "G1", "train", "two"),
@@ -318,7 +317,7 @@ func TestGroupSplitFirstWriterWins(t *testing.T) {
 		t.Fatalf("v1 bulk: %v", err)
 	}
 
-	// Валидация с известными группами отклоняет G1 → val (422).
+	// Validation with known groups rejects G1 → val (422).
 	known, err := application.LoadKnownGroups(ctx, pool, ds)
 	if err != nil {
 		t.Fatalf("load known groups: %v", err)
@@ -335,8 +334,8 @@ func TestGroupSplitFirstWriterWins(t *testing.T) {
 		t.Errorf("error = %v (%T), want AppError 422", err, err)
 	}
 
-	// Обход прикладной валидации: прямая SQL-вставка G1→val в v2. Publish
-	// обязан отклонить (group/split invariant), groups-маппинг остаётся
+	// Bypassing application validation: direct SQL insert of G1→val into v2. Publish
+	// must reject (group/split invariant); the groups mapping stays
 	// first-writer-wins (train).
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO records (version_id, external_key, group_key, split, payload, content_hash)
@@ -354,7 +353,7 @@ func TestGroupSplitFirstWriterWins(t *testing.T) {
 		t.Errorf("publish message = %q, want group/split invariant", appErr.Message)
 	}
 
-	// groups: G1 по-прежнему train (first-writer-wins); v2 осталась draft.
+	// groups: G1 is still train (first-writer-wins); v2 stayed draft.
 	var gsplit string
 	if err := pool.QueryRow(ctx, `SELECT split FROM groups WHERE dataset_id = $1 AND group_key = 'G1'`, ds).Scan(&gsplit); err != nil {
 		t.Fatalf("groups lookup: %v", err)
@@ -370,7 +369,7 @@ func TestGroupSplitFirstWriterWins(t *testing.T) {
 		t.Errorf("v2 status = %q, want draft", v2status)
 	}
 
-	// Исправляем запись (G1 → train) — publish проходит.
+	// Fix the record (G1 → train) — publish passes.
 	if _, err := pool.Exec(ctx, `UPDATE records SET split = 'train' WHERE version_id = $1 AND external_key = 'k3'`, v2); err != nil {
 		t.Fatalf("fix record: %v", err)
 	}
@@ -384,8 +383,8 @@ func TestGroupSplitFirstWriterWins(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Keyset-пагинация: все записи без дублей и пропусков; tie-break по id
-//    (created_at одинаковый — одна транзакция вставки).
+// 5. Keyset pagination: all records, no duplicates or gaps; tie-break by id
+//    (created_at identical — one insert transaction).
 // ---------------------------------------------------------------------------
 
 func TestKeysetPaginationComplete(t *testing.T) {
@@ -403,8 +402,8 @@ func TestKeysetPaginationComplete(t *testing.T) {
 	if _, _, err := bulkUpsert(t, pool, ds, v1, recs); err != nil {
 		t.Fatalf("bulk: %v", err)
 	}
-	// Одна транзакция вставки → created_at у всех записей одинаковый:
-	// пагинация проверяется чистым tie-break по id (created_at DESC, id DESC).
+	// One insert transaction → created_at identical for all records:
+	// pagination is checked by pure id tie-break (created_at DESC, id DESC).
 
 	ts := apiServer(t, pool)
 	base := ts.URL + "/versions/" + uuidString(v1) + "/records"
@@ -460,7 +459,7 @@ func TestKeysetPaginationComplete(t *testing.T) {
 		if len(ids) != total {
 			t.Fatalf("%s: collected %d, want %d", limit, len(ids), total)
 		}
-		// Без пропусков: набор ключей == набор вставленных.
+		// No gaps: the key set == the inserted set.
 		got := map[string]bool{}
 		for _, k := range keys {
 			got[k] = true
@@ -470,7 +469,7 @@ func TestKeysetPaginationComplete(t *testing.T) {
 				t.Fatalf("%s: missing key k%03d", limit, i)
 			}
 		}
-		// Порядок: created_at одинаков → id строго убывает (tie-break).
+		// Order: created_at identical → id strictly decreasing (tie-break).
 		for i := 1; i < len(ids); i++ {
 			if ids[i-1] <= ids[i] {
 				t.Fatalf("%s: order broken at %d: %d <= %d", limit, i, ids[i-1], ids[i])
@@ -478,8 +477,8 @@ func TestKeysetPaginationComplete(t *testing.T) {
 		}
 	}
 
-	// Фильтр split: 50 записей → val, остальные train; пагинация под фильтром
-	// полна (tie-break внутри фильтрованной выборки).
+	// split filter: 50 records → val, the rest train; pagination under the filter
+	// is complete (tie-break within the filtered selection).
 	if _, err := pool.Exec(ctx, `UPDATE records SET split = 'val' WHERE version_id = $1 AND external_key < 'k050'`, v1); err != nil {
 		t.Fatalf("split update: %v", err)
 	}
@@ -492,7 +491,7 @@ func TestKeysetPaginationComplete(t *testing.T) {
 		t.Fatalf("split=train: collected %d, want 200", len(ids))
 	}
 
-	// Битый курсор → 400.
+	// Broken cursor → 400.
 	resp, body := doGet(t, base+"?cursor=zzz")
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("broken cursor: status %d (%s), want 400", resp.StatusCode, body)
@@ -500,8 +499,8 @@ func TestKeysetPaginationComplete(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Экспорт: NDJSON, порядок по id (возрастание), содержимое = канон
-//    (пересчёт хэша из экспортированных полей совпадает со stored).
+// 6. Export: NDJSON, ordered by id (ascending), content = canonical
+//    (hash recomputed from exported fields matches stored).
 // ---------------------------------------------------------------------------
 
 func TestExportOrderAndCanonicalContent(t *testing.T) {
@@ -548,7 +547,7 @@ func TestExportOrderAndCanonicalContent(t *testing.T) {
 		ContentHash string          `json:"content_hash"`
 	}
 	var prevID int64
-	wantOrder := []string{"k3", "k1", "k2", "k5", "k4"} // порядок вставки == ORDER BY id
+	wantOrder := []string{"k3", "k1", "k2", "k5", "k4"} // insert order == ORDER BY id
 	for i, ln := range lines {
 		var it exported
 		if err := json.Unmarshal([]byte(ln), &it); err != nil {
@@ -561,8 +560,8 @@ func TestExportOrderAndCanonicalContent(t *testing.T) {
 		if it.ExternalKey != wantOrder[i] {
 			t.Errorf("line %d: key %q, want %q", i, it.ExternalKey, wantOrder[i])
 		}
-		// Содержимое = канон: хэш, пересчитанный из экспортированных полей,
-		// совпадает со stored (побайтово с tests/helpers.py).
+		// Content = canonical: hash recomputed from exported fields
+		// matches stored (byte-for-byte with tests/helpers.py).
 		want, err := domain.ContentHash(it.GroupKey, it.Split, it.Payload)
 		if err != nil {
 			t.Fatalf("line %d: recompute hash: %v", i, err)
@@ -570,7 +569,7 @@ func TestExportOrderAndCanonicalContent(t *testing.T) {
 		if want != it.ContentHash {
 			t.Errorf("line %d: hash %s != recomputed %s", i, it.ContentHash, want)
 		}
-		// Payload семантически равен вставленному (jsonb меняет порядок ключей).
+		// Payload semantically equals the inserted one (jsonb reorders keys).
 		var gotMap, wantMap map[string]any
 		if err := json.Unmarshal(it.Payload, &gotMap); err != nil {
 			t.Fatalf("line %d payload: %v", i, err)
@@ -583,7 +582,7 @@ func TestExportOrderAndCanonicalContent(t *testing.T) {
 		}
 	}
 
-	// Фильтр split.
+	// split filter.
 	resp, body = doGet(t, url+"?format=jsonl&split=val")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("split export: status %d", resp.StatusCode)
@@ -602,7 +601,7 @@ func TestExportOrderAndCanonicalContent(t *testing.T) {
 		}
 	}
 
-	// Неподдерживаемый формат → 400.
+	// Unsupported format → 400.
 	resp, _ = doGet(t, url+"?format=csv")
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("format=csv: status %d, want 400", resp.StatusCode)
@@ -610,7 +609,7 @@ func TestExportOrderAndCanonicalContent(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Векторный поиск: фильтры version/split/model, сортировка score desc.
+// 7. Vector search: version/split/model filters, score desc ordering.
 // ---------------------------------------------------------------------------
 
 func TestSearchSimilarFiltersAndOrder(t *testing.T) {
@@ -684,8 +683,8 @@ func TestSearchSimilarFiltersAndOrder(t *testing.T) {
 	}
 
 	q := basis(0)
-	// Без фильтров (кроме обязательных version+model): 3 записи v1, score
-	// убывает; s-train ≈ 1.0, s-mix ≈ 0.707, s-val ≈ 0.
+	// Without filters (except required version+model): 3 v1 records, score
+	// descending; s-train ≈ 1.0, s-mix ≈ 0.707, s-val ≈ 0.
 	items := search(map[string]any{"version_id": uuidString(v1), "embedding_model": "m1", "query_vector": q, "top_k": 10})
 	if len(items) != 3 {
 		t.Fatalf("unfiltered: items = %d, want 3", len(items))
@@ -705,25 +704,25 @@ func TestSearchSimilarFiltersAndOrder(t *testing.T) {
 		}
 	}
 
-	// Фильтр version: только записи v2.
+	// version filter: only v2 records.
 	items = search(map[string]any{"version_id": uuidString(v2), "embedding_model": "m1", "query_vector": q, "top_k": 10})
 	if len(items) != 1 || items[0].ExternalKey != "s-v2" {
 		t.Errorf("version filter: %+v, want only s-v2", items)
 	}
 
-	// Фильтр split: только val.
+	// split filter: only val.
 	items = search(map[string]any{"version_id": uuidString(v1), "embedding_model": "m1", "query_vector": q, "split": "val", "top_k": 10})
 	if len(items) != 1 || items[0].ExternalKey != "s-val" {
 		t.Errorf("split filter: %+v, want only s-val", items)
 	}
 
-	// Фильтр модели эмбеддингов: только m2.
+	// embedding model filter: only m2.
 	items = search(map[string]any{"version_id": uuidString(v1), "embedding_model": "m2", "query_vector": q, "top_k": 10})
 	if len(items) != 1 || items[0].ExternalKey != "s-train" {
 		t.Errorf("model filter: %+v, want only s-train (m2)", items)
 	}
 
-	// top_k ограничивает выдачу.
+	// top_k limits the output.
 	items = search(map[string]any{"version_id": uuidString(v1), "embedding_model": "m1", "query_vector": q, "top_k": 2})
 	if len(items) != 2 {
 		t.Errorf("top_k=2: items = %d, want 2", len(items))
@@ -731,7 +730,7 @@ func TestSearchSimilarFiltersAndOrder(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Повторный импорт датасета без дублей: counts не меняются.
+// 8. Dataset re-import without duplicates: counts do not change.
 // ---------------------------------------------------------------------------
 
 func TestReimportDatasetNoDuplicates(t *testing.T) {
@@ -828,7 +827,7 @@ func TestReimportDatasetNoDuplicates(t *testing.T) {
 		}
 	}
 
-	// Второй прогон: дублей нет, counts не меняются.
+	// Second run: no duplicates, counts unchanged.
 	rep2, err := application.ImportDataDir(ctx, pool, dir)
 	if err != nil {
 		t.Fatalf("import 2: %v", err)

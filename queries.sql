@@ -1,34 +1,34 @@
 -- ============================================================================
--- queries.sql — аналитические запросы DataHub (ТП §8).
+-- queries.sql — DataHub analytical queries (TP §8).
 --
--- Окружение: PostgreSQL 18 + pgvector, dev-БД `datahub`:
---   50000 записей / 35360 аннотаций / 10000 эмбеддингов (размерность 384);
---   v1 — published (40000 записей), v2 — draft (10000 записей);
---   таблица groups: 10000 групп со split (first-writer-wins при импорте).
+-- Environment: PostgreSQL 18 + pgvector, dev DB `datahub`:
+--   50000 records / 35360 annotations / 10000 embeddings (dim 384);
+--   v1 — published (40000 records), v2 — draft (10000 records);
+--   groups table: 10000 groups with split (first-writer-wins on import).
 --
--- Все запросы read-only (только SELECT; никаких INSERT/UPDATE/DELETE/TRUNCATE).
--- Запуск:
+-- All queries are read-only (SELECT only; no INSERT/UPDATE/DELETE/TRUNCATE).
+-- Run:
 --   docker compose exec -T db psql -U datahub -d datahub < queries.sql
---   (или psql -f queries.sql к БД datahub)
+--   (or psql -f queries.sql against the datahub DB)
 --
--- Результаты каждого запроса на dev-БД приведены в комментариях под текстом
--- запроса (проверено 2026-12-09). Планы выполнения трёх запросов
--- (курсорная пагинация, векторный поиск, агрегация) с EXPLAIN (ANALYZE, BUFFERS)
--- и краткими пояснениями — в EXPLAIN.md.
+-- Dev-DB results for each query are included as comments below the query text
+-- (verified 2026-12-09). Execution plans for three queries (keyset pagination,
+-- vector search, aggregation) with EXPLAIN (ANALYZE, BUFFERS) and brief notes
+-- — see EXPLAIN.md.
 -- ============================================================================
 
 
 -- ----------------------------------------------------------------------------
--- Запрос 1. Число записей по версиям и split; доля записей, имеющих хотя бы
--- одну аннотацию (coverage разметки).
+-- Query 1. Record count per version and split; share of records having at
+-- least one annotation (labeling coverage).
 --
--- Почему LATERAL + EXISTS, а не LEFT JOIN annotations: у одной записи может
--- быть несколько аннотаций (annotator_a + annotator_b — 360 таких записей),
--- и LEFT JOIN продублировал бы строки записей, раздув count(*) (на dev-БД
--- это дало бы 50360 строк вместо 50000). EXISTS делает один проб индексного
--- скана ix_annotations_record_id на запись и не даёт fan-out.
+-- Why LATERAL + EXISTS instead of LEFT JOIN annotations: a record can have
+-- several annotations (annotator_a + annotator_b — 360 such records), and
+-- LEFT JOIN would duplicate record rows and inflate count(*) (on the dev DB
+-- that would give 50360 rows instead of 50000). EXISTS does one index probe
+-- on ix_annotations_record_id per record with no fan-out.
 --
--- Результат (dev-БД):
+-- Result (dev DB):
 --   version|split|records|annotated_records|annotated_pct
 --   v1     |test |    4028 |              2812 |         69.81
 --   v1     |train|   31964 |             22399 |         70.08
@@ -36,7 +36,7 @@
 --   v2     |test |     976 |               684 |         70.08
 --   v2     |train|    8104 |              5671 |         69.98
 --   v2     |val  |     920 |               645 |         70.11
---   (всего размечено 35000 из 50000 записей = 70.0%, см. DATA_QUALITY.md)
+--   (35000 of 50000 records labeled = 70.0%, see DATA_QUALITY.md)
 -- ----------------------------------------------------------------------------
 SELECT v.version_key,
        r.split,
@@ -55,14 +55,14 @@ ORDER BY v.version_key, r.split;
 
 
 -- ----------------------------------------------------------------------------
--- Запрос 2. Распределение классов по версии и split.
+-- Query 2. Label distribution per version and split.
 --
--- Каноническая метка записи — label от annotator_a (тип label, первый по
--- annotation_key; та же логика, что в GET /versions/{id}/sample). Записи без
--- такой метки в распределение не входят (INNER JOIN отсёк 15000 записей без
--- аннотации annotator_a; доля аннотированных — запрос 1).
+-- Canonical record label — the label from annotator_a (type label, first by
+-- annotation_key; same logic as GET /versions/{id}/sample). Records without
+-- such a label are excluded from the distribution (INNER JOIN cut 15000
+-- records lacking an annotator_a annotation; annotated share — query 1).
 --
--- Результат (dev-БД), version|split|label|records:
+-- Result (dev DB), version|split|label|records:
 --   v1|train: inference_latency 6938, data_quality 5580, gpu_memory 4004,
 --             service_error 2637, training_instability 2181, data_drift 1059
 --   v1|val:   inference_latency 806, data_quality 736, gpu_memory 499,
@@ -91,15 +91,15 @@ ORDER BY v.version_key, r.split, count(*) DESC, a.value->>'label';
 
 
 -- ----------------------------------------------------------------------------
--- Запрос 2b. Записи с конфликтующими метками: у записи более одного различного
--- значения label среди ВСЕХ аннотаторов (annotator_a + annotator_b).
--- Конфликт — это расхождение аннотаторов, а не дубликат одной метки.
+-- Query 2b. Records with conflicting labels: more than one distinct label
+-- value among ALL annotators (annotator_a + annotator_b). A conflict is
+-- annotator disagreement, not a duplicate of a single label.
 --
--- Результат (dev-БД):
---   всего:     206 конфликтующих записей
---   по версиям: v1 — 166, v2 — 40
---   (у каждой записи максимум одна метка annotator_a, поэтому каноническая
---    метка всегда определена однозначно; см. DATA_QUALITY.md)
+-- Result (dev DB):
+--   total:      206 conflicting records
+--   by version: v1 — 166, v2 — 40
+--   (each record has at most one annotator_a label, so the canonical label
+--    is always uniquely defined; see DATA_QUALITY.md)
 -- ----------------------------------------------------------------------------
 SELECT v.version_key,
        count(*) AS conflicting_records
@@ -114,18 +114,17 @@ ORDER BY v.version_key;
 
 
 -- ----------------------------------------------------------------------------
--- Запрос 3. Сравнение версий v1 и v2 по external_key: новые / исчезнувшие /
--- изменившиеся записи. Изменение определяется по каноническому content_hash
--- (SHA-256 канонического JSON {group_key, split, payload}, ТЗ §5): одинаковый
--- external_key при разных content_hash — это изменённое содержимое.
+-- Query 3. Compare versions v1 and v2 by external_key: new / gone /
+-- changed records. Change is detected via the canonical content_hash
+-- (SHA-256 of canonical JSON {group_key, split, payload}, TP §5): same
+-- external_key with different content_hash means changed content.
 --
--- Результат (dev-БД):
+-- Result (dev DB):
 --   new_in_v2|gone_from_v1|changed_content|unchanged
 --            0|        30000|           10000|         0
---   Интерпретация: v2 (draft, 10000 записей) повторяет 10000 external_key из
---   v1, но содержимое payload изменено у всех общих ключей (content_hash
---   различается); 30000 записей v1 в v2 отсутствуют; полностью новых ключей
---   в v2 нет.
+--   Interpretation: v2 (draft, 10000 records) repeats 10000 external_keys
+--   from v1, but payload content changed for all shared keys (content_hash
+--   differs); 30000 v1 records are absent from v2; v2 has no fully new keys.
 -- ----------------------------------------------------------------------------
 WITH v1 AS (
     SELECT external_key, content_hash
@@ -149,46 +148,46 @@ SELECT
 
 
 -- ----------------------------------------------------------------------------
--- Запрос 4. Курсорная (keyset) пагинация: стабильный порядок
--- created_at DESC, id DESC; страница = LIMIT N, курсор = (created_at, id)
--- последней строки предыдущей страницы.
+-- Query 4. Keyset pagination: stable ordering
+-- created_at DESC, id DESC; page = LIMIT N, cursor = (created_at, id) of the
+-- last row of the previous page.
 --
--- Почему глубокий OFFSET плохо подходит для больших таблиц (ТЗ §8):
--- OFFSET N заставляет БД прочитать и отбросить N строк на КАЖДЫЙ запрос
--- страницы — стоимость растёт линейно с номером страницы (на dev-БД
--- OFFSET 39000 LIMIT 100 — seq scan + сортировка ~40k строк, ~84 мс,
--- см. EXPLAIN.md). Keyset-пагинация ищет позицию курсора напрямую: при
--- фиксированном split используется индекс ix_records_version_split_cursor
--- (version_id, split, created_at DESC, id DESC) — ~3 мс независимо от глубины.
--- Кроме того, OFFSET-пагинация «плывёт» при конкурентных вставках/удалениях
--- (строки смещаются между страницами — дубликаты и пропуски), keyset — нет.
+-- Why deep OFFSET is a poor fit for large tables (TP §8):
+-- OFFSET N forces the DB to read and discard N rows on EVERY page request —
+-- cost grows linearly with the page number (on the dev DB
+-- OFFSET 39000 LIMIT 100 — seq scan + sort of ~40k rows, ~84 ms,
+-- see EXPLAIN.md). Keyset pagination seeks the cursor position directly:
+-- with a fixed split it uses index ix_records_version_split_cursor
+-- (version_id, split, created_at DESC, id DESC) — ~3 ms regardless of depth.
+-- Also, OFFSET pagination "drifts" under concurrent inserts/deletes (rows
+-- shift between pages — duplicates and gaps); keyset does not.
 --
--- Результат (dev-БД), страница 1 (top-5):
+-- Result (dev DB), page 1 (top-5):
 --   id   | external_key |  group_key  | split |          created_at
 --   90101| EV-0039999   | INC-0009999 | train | 2026-12-09 08:14:15.693568+00
 --   90100| EV-0039998   | INC-0009999 | train | 2026-12-09 08:14:15.693568+00
 --   90099| EV-0039997   | INC-0009999 | train | 2026-12-09 08:14:15.693568+00
 --   90098| EV-0039996   | INC-0009999 | train | 2026-12-09 08:14:15.693568+00
 --   90097| EV-0039995   | INC-0009998 | test  | 2026-12-09 08:14:15.693568+00
---   (все created_at совпадают: запись шла одним пакетом импорта, поэтому
---    порядок внутри «одного времени» задаёт tie-breaker id DESC)
+--   (all created_at equal: the records came in one import batch, so ordering
+--    within "one timestamp" is set by tie-breaker id DESC)
 --
--- Страница 2 по курсору = последняя строка страницы 1
--- (created_at '2026-12-09 08:14:15.693568+00', id 90002) — первая строка
--- 90001 | EV-0039899 | INC-0009974 | train (проверено).
+-- Page 2 by cursor = last row of page 1
+-- (created_at '2026-12-09 08:14:15.693568+00', id 90002) — first row
+-- 90001 | EV-0039899 | INC-0009974 | train (verified).
 --
--- В приложении курсор передаётся bind-параметрами $1 (created_at), $2 (id);
--- ниже — буквальные значения из прогона на dev-БД как пример.
+-- In the app the cursor is passed via bind params $1 (created_at), $2 (id);
+-- below — literal values from a dev-DB run as an example.
 -- ----------------------------------------------------------------------------
 
--- Страница 1 (без курсора):
+-- Page 1 (no cursor):
 SELECT id, external_key, group_key, split, created_at
 FROM records
 WHERE version_id = (SELECT id FROM dataset_versions WHERE version_key = 'v1')
 ORDER BY created_at DESC, id DESC
 LIMIT 100;
 
--- Страница N (по курсору — последней строке предыдущей страницы):
+-- Page N (by cursor — last row of the previous page):
 SELECT id, external_key, group_key, split, created_at
 FROM records
 WHERE version_id = (SELECT id FROM dataset_versions WHERE version_key = 'v1')
@@ -198,24 +197,24 @@ LIMIT 100;
 
 
 -- ----------------------------------------------------------------------------
--- Запрос 5. Top-K поиск по косинусной близости (pgvector, оператор <=> —
--- косинусное РАССТОЯНИЕ; similarity = 1 - distance). Фильтры: версия (v1)
--- и split (train). Вектор запроса — первый эмбеддинг по id (детерминированно;
--- в проде вектор приходит из запроса к API).
+-- Query 5. Top-K search by cosine similarity (pgvector, operator <=> is
+-- cosine DISTANCE; similarity = 1 - distance). Filters: version (v1)
+-- and split (train). Query vector — first embedding by id (deterministic;
+-- in production the vector comes from the API request).
 --
--- Точный поиск с фильтрами (запрос 5a): план — Seq Scan records (фильтр
--- split='train': 40068 строк по всем версиям) → Hash Join с dataset_versions
--- (v1) → 31964 записи → Nested Loop: 31964 индексных пробэ embeddings по
--- uq_embeddings_record_id_embedding_model (у 6394 из них есть эмбеддинг) →
--- top-N heapsort → LIMIT 10. Execution Time 26.7 мс (тёплый кэш; на холодном
--- прогоне ~169 мс), Buffers: shared hit=74191. HNSW-индекс не используется:
--- при selektivном фильтре (v1+train ≈ 64% таблицы) ANN-поиск с пост-фильтром
--- не гарантирует ровно K ответов, а планировщик считает точный поиск
--- предсказуемее (подробнее — EXPLAIN.md; настройка ef_search и recall@K —
--- фаза 5, ТЗ §13).
+-- Exact search with filters (query 5a): plan — Seq Scan records (filter
+-- split='train': 40068 rows across all versions) → Hash Join with
+-- dataset_versions (v1) → 31964 records → Nested Loop: 31964 index probes
+-- on embeddings via uq_embeddings_record_id_embedding_model (6394 of them
+-- have an embedding) → top-N heapsort → LIMIT 10. Execution Time 26.7 ms
+-- (warm cache; ~169 ms on a cold run), Buffers: shared hit=74191. The HNSW
+-- index is not used: with a selective filter (v1+train ≈ 64% of the table)
+-- ANN search with post-filter does not guarantee exactly K results, and the
+-- planner considers exact search more predictable (details — EXPLAIN.md;
+-- ef_search tuning and recall@K — phase 5, TP §13).
 --
--- Результат (dev-БД), top-10, id|external_key|split|similarity:
---   50106|EV-0000004|train|1                       (сам вектор запроса)
+-- Result (dev DB), top-10, id|external_key|split|similarity:
+--   50106|EV-0000004|train|1                       (the query vector itself)
 --   87016|EV-0036914|train|0.9629016805559902
 --   76791|EV-0026689|train|0.9617324758092312
 --   50826|EV-0000724|train|0.9611029957738927
@@ -226,27 +225,27 @@ LIMIT 100;
 --   53076|EV-0002974|train|0.9604005503773858
 --   74181|EV-0024079|train|0.9602211690080863
 --
--- ANN-поиск без фильтров (запрос 5b): форма со скалярным подзапросом в
--- ORDER BY активирует HNSW-индекс ix_embeddings_embedding_hnsw (Index Scan,
--- Order By: embedding <=> (InitPlan).col1) — Execution Time 0.43 мс (тёплый
--- кэш; на холодном прогоне ~5.9 мс), Buffers: shared hit=991 — против точного
--- поиска с фильтрами 26.7 мс / 74191 буферов.
--- Сравнение сортировки (по id): ANN top-10 без фильтров = 50106, 87016,
--- 76791, 98796, 50826, 63076, 53706, 69776, 85796, 53076 — тот же порядок по
--- similarity, что у точного поиска (5a), плюс запись 98796 (EV-0008694, v2,
--- train, similarity 0.9614934634717305), вставленная на 4-е место: её
--- отсекает фильтр v1+train, а из top-10 выпадает EV-0024079 (0.96022).
--- Т.е. фильтры обрезают ANN-порядок, не изменяя его.
+-- ANN search without filters (query 5b): the scalar-subquery form in
+-- ORDER BY activates HNSW index ix_embeddings_embedding_hnsw (Index Scan,
+-- Order By: embedding <=> (InitPlan).col1) — Execution Time 0.43 ms (warm
+-- cache; ~5.9 ms cold), Buffers: shared hit=991 — vs exact search with
+-- filters at 26.7 ms / 74191 buffers.
+-- Ordering comparison (by id): ANN top-10 without filters = 50106, 87016,
+-- 76791, 98796, 50826, 63076, 53706, 69776, 85796, 53076 — the same
+-- similarity order as exact search (5a), plus record 98796 (EV-0008694, v2,
+-- train, similarity 0.9614934634717305) inserted at position 4: it is cut
+-- by the v1+train filter, and EV-0024079 (0.96022) drops out of top-10.
+-- I.e. filters trim the ANN ordering without changing it.
 --
--- Деталь pgvector: форма CTE+JOIN (JOIN q ON TRUE, как в 5a) HNSW не
--- активирует — выражение расстояния зависит от join-колонки и не выталкивается
--- в индекс; план вырождается в Seq Scan + top-N heapsort (~4.8 мс). Для
--- активации индекса расстояние в ORDER BY должно быть вычислимо до скана:
--- скалярный подзапрос или bind-параметр (API POST /search/similar передаёт
--- вектор как $1::vector — семантика константы та же).
+-- pgvector detail: the CTE+JOIN form (JOIN q ON TRUE, as in 5a) does not
+-- activate HNSW — the distance expression depends on a join column and is
+-- not pushed into the index; the plan degrades to Seq Scan + top-N heapsort
+-- (~4.8 ms). For index activation the distance in ORDER BY must be
+-- computable before the scan: a scalar subquery or a bind parameter (API
+-- POST /search/similar passes the vector as $1::vector — same constant semantics).
 -- ----------------------------------------------------------------------------
 
--- 5a. Точный поиск Top-K с фильтрами по версии и split:
+-- 5a. Exact Top-K search with version and split filters:
 WITH q AS (
     SELECT embedding FROM embeddings ORDER BY id LIMIT 1
 )
@@ -262,7 +261,7 @@ WHERE r.split = 'train'
 ORDER BY e.embedding <=> q.embedding
 LIMIT 10;
 
--- 5b. ANN Top-K без фильтров (сравнение порядка; план — HNSW):
+-- 5b. ANN Top-K without filters (order comparison; plan — HNSW):
 SELECT e.record_id,
        1 - (e.embedding <=> (SELECT embedding FROM embeddings ORDER BY id LIMIT 1)) AS similarity
 FROM embeddings e

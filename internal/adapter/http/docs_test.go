@@ -1,10 +1,10 @@
 package http
 
-// Тесты OpenAPI-документации (аддитивные маршруты /openapi.yaml и /docs).
-// Спека отдаётся как есть и парсится как YAML (путей ≥13 — 12 контрактных
-// + /health + auxiliary); /docs — HTML-обёртка со Scalar. БД не нужна:
-// хендлеры не трогают пул, поэтому Server собирается пустым, а запросы
-// идут через настоящий Router().
+// Tests for the OpenAPI docs (additive routes /openapi.yaml and /docs).
+// The spec is served as-is and parses as YAML (≥13 paths — 12 contract
+// + /health + auxiliary); /docs is an HTML wrapper with Scalar. No DB
+// needed: handlers do not touch the pool, so Server is built empty and
+// requests go through the real Router().
 
 import (
 	"net/http"
@@ -21,7 +21,7 @@ func TestOpenAPISpecRoute(t *testing.T) {
 	srv.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/openapi.yaml", nil))
 
 	if rec.Code != http.StatusOK {
-		t.Fatalf("код ответа = %d, want 200", rec.Code)
+		t.Fatalf("status code = %d, want 200", rec.Code)
 	}
 	if ct := rec.Header().Get("Content-Type"); ct != "application/yaml" {
 		t.Errorf("Content-Type = %q, want application/yaml", ct)
@@ -32,13 +32,13 @@ func TestOpenAPISpecRoute(t *testing.T) {
 		Paths   map[string]any `yaml:"paths"`
 	}
 	if err := yaml.Unmarshal(rec.Body.Bytes(), &spec); err != nil {
-		t.Fatalf("тело не парсится как YAML: %v", err)
+		t.Fatalf("body does not parse as YAML: %v", err)
 	}
 	if !strings.HasPrefix(spec.OpenAPI, "3.") {
-		t.Errorf("openapi = %q, want версию 3.x", spec.OpenAPI)
+		t.Errorf("openapi = %q, want a 3.x version", spec.OpenAPI)
 	}
 	if len(spec.Paths) < 13 {
-		t.Errorf("число путей = %d, want >= 13", len(spec.Paths))
+		t.Errorf("path count = %d, want >= 13", len(spec.Paths))
 	}
 }
 
@@ -48,9 +48,9 @@ func TestDocsRoute(t *testing.T) {
 	srv.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/docs", nil))
 
 	if rec.Code != http.StatusOK {
-		t.Fatalf("код ответа = %d, want 200", rec.Code)
+		t.Fatalf("status code = %d, want 200", rec.Code)
 	}
 	if !strings.Contains(rec.Body.String(), "scalar") {
-		t.Error("страница /docs не содержит ссылки на Scalar")
+		t.Error("the /docs page does not contain a Scalar link")
 	}
 }

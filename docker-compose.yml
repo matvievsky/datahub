@@ -5,7 +5,7 @@
 #   make up-test   -> Makefile creates the datahub_test DB (idempotent), then
 #                     starts the "test" profile (datahub-test on 127.0.0.1:8001)
 #   make import    -> dataset import (host binary, same DSN)
-name: polygon
+name: datahub
 
 services:
   db:

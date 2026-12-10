@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// genGroups — детерминированный тестовый набор: n групп по 4..8 записей.
+// genGroups — deterministic test set: n groups of 4..8 records.
 func genGroups(n int) ([]string, map[string]int) {
 	keys := make([]string, 0, n)
 	counts := make(map[string]int, n)
@@ -24,15 +24,15 @@ func TestAssignSplitsDeterministic(t *testing.T) {
 	a1 := AssignSplits(keys, counts, 42)
 	a2 := AssignSplits(keys, counts, 42)
 	if !reflect.DeepEqual(a1, a2) {
-		t.Fatal("одинаковый seed — разный результат")
+		t.Fatal("same seed — different result")
 	}
-	// Порядок входа не важен: ключи сортируются внутри AssignSplits.
+	// Input order does not matter: AssignSplits sorts keys internally.
 	shuffled := append([]string(nil), keys...)
 	rng := rand.New(rand.NewSource(1))
 	rng.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
 	a3 := AssignSplits(shuffled, counts, 42)
 	if !reflect.DeepEqual(a1, a3) {
-		t.Fatal("результат зависит от порядка входных ключей")
+		t.Fatal("result depends on input key order")
 	}
 }
 
@@ -46,7 +46,7 @@ func TestAssignSplitsGroupIntegrity(t *testing.T) {
 		switch a[key] {
 		case "train", "val", "test":
 		default:
-			t.Fatalf("группа %s получила некорректный split %q", key, a[key])
+			t.Fatalf("group %s got invalid split %q", key, a[key])
 		}
 	}
 }
@@ -56,30 +56,30 @@ func TestAssignSplitsDifferentSeeds(t *testing.T) {
 	a1 := AssignSplits(keys, counts, 42)
 	a2 := AssignSplits(keys, counts, 43)
 	if reflect.DeepEqual(a1, a2) {
-		t.Fatal("разные seed — одинаковый результат (подозрительно)")
+		t.Fatal("different seeds — identical result (suspicious)")
 	}
 }
 
 func TestAssignSplitsProportions(t *testing.T) {
-	keys, counts := genGroups(500) // всего 3000 записей
+	keys, counts := genGroups(500) // 3000 records total
 	a := AssignSplits(keys, counts, 42)
 	tot := a.Totals(counts)
 	if tot.TrainGroups+tot.ValGroups+tot.TestGroups != len(keys) {
-		t.Fatalf("число групп по выборкам не сходится: %d", tot.TrainGroups+tot.ValGroups+tot.TestGroups)
+		t.Fatalf("group counts across splits do not add up: %d", tot.TrainGroups+tot.ValGroups+tot.TestGroups)
 	}
 	if tot.TrainRecords+tot.ValRecords+tot.TestRecords != tot.TotalRecords {
-		t.Fatalf("число записей по выборкам не сходится с итогом: %d != %d",
+		t.Fatalf("record counts across splits do not match the total: %d != %d",
 			tot.TrainRecords+tot.ValRecords+tot.TestRecords, tot.TotalRecords)
 	}
 	if tot.TrainRecords == 0 || tot.ValRecords == 0 || tot.TestRecords == 0 {
-		t.Fatalf("пустая выборка: %+v", tot)
+		t.Fatalf("empty split: %+v", tot)
 	}
-	// Жадное распределение по макс. недобору: отклонение от цели — не больше
-	// двух максимальных размеров групп (группы целые, 4..8 записей).
+	// Greedy distribution by max deficit: deviation from target is at most
+	// two largest group sizes (groups are whole, 4..8 records).
 	const tol = 16
 	check := func(name string, got, target int) {
 		if diff := got - target; diff > tol || diff < -tol {
-			t.Errorf("%s: %d записей, цель %d (отклонение %d)", name, got, target, diff)
+			t.Errorf("%s: %d records, target %d (deviation %d)", name, got, target, diff)
 		}
 	}
 	targetTrain := tot.TotalRecords * SplitTrainPct / 100
@@ -92,10 +92,10 @@ func TestAssignSplitsProportions(t *testing.T) {
 func TestAssignSplitsEmpty(t *testing.T) {
 	a := AssignSplits(nil, nil, 42)
 	if len(a) != 0 {
-		t.Fatal("пустой вход — непустое назначение")
+		t.Fatal("empty input — non-empty assignment")
 	}
 	if tot := a.Totals(nil); tot != (SplitTotals{}) {
-		t.Fatalf("пустые итоги: %+v", tot)
+		t.Fatalf("empty totals: %+v", tot)
 	}
 }
 

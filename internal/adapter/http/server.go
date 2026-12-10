@@ -17,7 +17,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/matvievsky/polygon/internal/config"
+	"github.com/matvievsky/datahub/internal/config"
 )
 
 // Server holds dependencies for HTTP handlers.
@@ -33,7 +33,7 @@ func NewServer(pool *pgxpool.Pool, cfg config.Config, log *slog.Logger) *Server 
 }
 
 // Router builds the chi router with all contract endpoints (README.md,
-// «Контракт API для автоматических проверок»; ТЗ §10).
+// "API contract for automated checks"; spec §10).
 func (s *Server) Router() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -43,13 +43,13 @@ func (s *Server) Router() http.Handler {
 
 	r.Get("/health", s.handleHealth)
 
-	// Датасеты и версии.
+	// Datasets and versions.
 	r.Post("/datasets", s.handleCreateDataset)
 	r.Post("/datasets/{datasetID}/versions", s.handleCreateVersion)
 	r.Get("/datasets/{datasetID}/versions", s.handleListVersions)
 	r.Get("/datasets/{datasetID}/stats", s.handleDatasetStats)
 
-	// Операции над версией (кастомные глаголы с суффиксом «:»).
+	// Version operations (custom verbs with a ":" suffix).
 	r.Post("/versions/{versionID}/records:bulk", s.handleRecordsBulk)
 	r.Get("/versions/{versionID}/records", s.handleListRecords)
 	r.Post("/versions/{versionID}/embeddings:bulk", s.handleEmbeddingsBulk)
@@ -58,11 +58,11 @@ func (s *Server) Router() http.Handler {
 	r.Get("/versions/{versionID}/sample", s.handleSample)
 	r.Get("/versions/{versionID}/export", s.handleExport)
 
-	// Аннотации и векторный поиск.
+	// Annotations and vector search.
 	r.Post("/records/{recordID}/annotations", s.handleCreateAnnotation)
 	r.Post("/search/similar", s.handleSearchSimilar)
 
-	// OpenAPI-контракт и интерактивная документация (аддитивно, вне контракта ТЗ).
+	// OpenAPI contract and interactive docs (additive, outside the spec contract).
 	r.Get("/openapi.yaml", s.handleOpenAPISpec)
 	r.Get("/docs", s.handleDocs)
 

@@ -1,9 +1,9 @@
 package application
 
-// Фаза 6 (PLAN.md «Собственные тесты», unit): edge-покрытие метода
-// наибольших остатков — равенство остатков между стратами (tie-break по
-// имени метки по возрастанию) и случай, когда выигрывающий по остатку
-// страт — страт без метки (пустой ключ сортируется первым).
+// Phase 6 (PLAN.md "Own tests", unit): edge coverage of the largest-
+// remainder method — remainder ties between strata (tie-break by label
+// name ascending) and the case where the remainder winner is the
+// unlabeled stratum (empty key sorts first).
 
 import (
 	"math/rand"
@@ -17,11 +17,11 @@ type remRec struct {
 
 func TestStratifiedSelectRemainderTieBreak(t *testing.T) {
 	lab := func(s string) *string { return &s }
-	// Страты: a=3, b=3, c=4 (total=10), n=3.
-	// Квоты: floor(3*3/10)=0 (a), 0 (b), floor(3*4/10)=1 (c); остаётся 2 места.
-	// Остатки: a=9, b=9, c=2 — у a и b равен остатков;
-	// tie-break по ключу (asc) → места достаются a и b. Итог: 1/1/1.
-	// (При нестабильном tie-break место могло бы достаться c дважды.)
+	// Strata: a=3, b=3, c=4 (total=10), n=3.
+	// Quotas: floor(3*3/10)=0 (a), 0 (b), floor(3*4/10)=1 (c); 2 seats left.
+	// Remainders: a=9, b=9, c=2 — a and b tie on remainder;
+	// tie-break by key (asc) → seats go to a and b. Result: 1/1/1.
+	// (With an unstable tie-break, c could win both seats.)
 	var recs []remRec
 	for i := 0; i < 3; i++ {
 		recs = append(recs, remRec{id: i, label: lab("a")})
@@ -42,9 +42,9 @@ func TestStratifiedSelectRemainderTieBreak(t *testing.T) {
 		counts[*r.label]++
 	}
 	if counts["a"] != 1 || counts["b"] != 1 || counts["c"] != 1 {
-		t.Fatalf("квоты a=%d b=%d c=%d, want 1/1/1 (tie by remainder broken by key)", counts["a"], counts["b"], counts["c"])
+		t.Fatalf("quotas a=%d b=%d c=%d, want 1/1/1 (tie by remainder broken by key)", counts["a"], counts["b"], counts["c"])
 	}
-	// Детерминизм: тот же seed → тот же срез.
+	// Determinism: same seed → same slice.
 	got2 := StratifiedSelect(recs, 3, rand.New(rand.NewSource(7)), labelOf)
 	for i := range got {
 		if got[i].id != got2[i].id {
@@ -55,9 +55,9 @@ func TestStratifiedSelectRemainderTieBreak(t *testing.T) {
 
 func TestStratifiedSelectTieUnlabeledFirst(t *testing.T) {
 	lab := func(s string) *string { return &s }
-	// Страты: без метки=5, x=5 (total=10), n=1: квоты 0/0, остаётся 1 место;
-	// остатки равны (5 и 5) — пустая метка сортируется первой по строке,
-	// место достаётся страту без метки.
+	// Strata: unlabeled=5, x=5 (total=10), n=1: quotas 0/0, 1 seat left;
+	// remainders equal (5 and 5) — the empty label sorts first,
+	// the seat goes to the unlabeled stratum.
 	var recs []remRec
 	for i := 0; i < 5; i++ {
 		recs = append(recs, remRec{id: i, label: nil})
@@ -70,6 +70,6 @@ func TestStratifiedSelectTieUnlabeledFirst(t *testing.T) {
 		t.Fatalf("len=%d, want 1", len(got))
 	}
 	if got[0].label != nil {
-		t.Errorf("место досталось страту с меткой (id=%d), want без метки (tie → key asc)", got[0].id)
+		t.Errorf("seat went to a labeled stratum (id=%d), want unlabeled (tie → key asc)", got[0].id)
 	}
 }

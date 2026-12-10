@@ -32,12 +32,12 @@ def api() -> ApiClient:
         response = client.get("/health", timeout=5)
     except requests.RequestException as exc:
         pytest.fail(
-            f"Не удалось подключиться к DataHub по адресу {base_url}. "
-            "Сначала запустите приложение и проверьте DATAHUB_BASE_URL. "
-            f"Подробности: {exc}"
+            f"Failed to connect to DataHub at {base_url}. "
+            "Start the application first and check DATAHUB_BASE_URL. "
+            f"Details: {exc}"
         )
     assert response.status_code == 200, (
-        f"GET /health должен вернуть 200, получено {response.status_code}: {response.text[:500]}"
+        f"GET /health must return 200, got {response.status_code}: {response.text[:500]}"
     )
     return client
 
@@ -55,11 +55,11 @@ def workspace(api: ApiClient) -> dict[str, Any]:
         },
     )
     assert dataset_response.status_code == 201, (
-        "POST /datasets должен вернуть 201. "
-        f"Получено {dataset_response.status_code}: {dataset_response.text[:1000]}"
+        "POST /datasets must return 201. "
+        f"Got {dataset_response.status_code}: {dataset_response.text[:1000]}"
     )
     dataset = dataset_response.json()
-    assert "id" in dataset, "Ответ POST /datasets должен содержать поле id"
+    assert "id" in dataset, "POST /datasets response must contain the id field"
 
     versions: dict[str, dict[str, Any]] = {}
     for version_key, version_number in (("v1", 1), ("v2", 2)):
@@ -72,12 +72,12 @@ def workspace(api: ApiClient) -> dict[str, Any]:
             },
         )
         assert response.status_code == 201, (
-            "POST /datasets/{id}/versions должен вернуть 201. "
-            f"Получено {response.status_code}: {response.text[:1000]}"
+            "POST /datasets/{id}/versions must return 201. "
+            f"Got {response.status_code}: {response.text[:1000]}"
         )
         version = response.json()
-        assert "id" in version, "Ответ создания версии должен содержать поле id"
-        assert version.get("status", "draft") == "draft", "Новая версия должна создаваться в статусе draft"
+        assert "id" in version, "Version creation response must contain the id field"
+        assert version.get("status", "draft") == "draft", "A new version must be created in draft status"
         versions[version_key] = version
 
     return {"dataset": dataset, "versions": versions}

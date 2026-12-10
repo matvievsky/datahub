@@ -5,11 +5,11 @@ import (
 	"sort"
 )
 
-// RandomSelect — детерминированная random-выборка: копия среза перемешивается
-// ГСЧ с фиксированным seed, берётся префикс длиной min(n, len(recs)).
-// Логика общая для HTTP API (GET /versions/{id}/sample) и CLI (datahub sample):
-// вынесена в application, чтобы адаптеры не дублировали алгоритм.
-// Исходный срез не изменяется.
+// RandomSelect — deterministic random sample: a copy of the slice is
+// shuffled by a seeded PRNG and the prefix of min(n, len(recs)) is taken.
+// Shared by the HTTP API (GET /versions/{id}/sample) and CLI
+// (datahub sample): moved into application so adapters do not duplicate
+// the algorithm. The input slice is not modified.
 func RandomSelect[T any](recs []T, n int, rng *rand.Rand) []T {
 	pool := make([]T, len(recs))
 	copy(pool, recs)
@@ -20,22 +20,21 @@ func RandomSelect[T any](recs []T, n int, rng *rand.Rand) []T {
 	return pool[:n]
 }
 
-// StratifiedSelect — stratified-выборка по канонической метке (labelOf;
-// записи без метки образуют отдельный страт с ключом "").
+// StratifiedSelect — stratified sample by canonical label (labelOf;
+// unlabeled records form a separate stratum with key "").
 //
-// Квоты — метод наибольших остатков (largest remainder):
-// quota_i = floor(n * count_i / total), остаток r_i = (n * count_i) % total;
-// недостающие места (n - sum(quotas)) передаются стратам с наибольшим остатком,
-// при равенстве остатков порядок фиксируется по имени метки (пустая метка
-// сортируется первой по строке). Внутри страта записи перемешиваются тем же ГСЧ,
-// итоговый срез перемешивается ещё раз.
+// Quotas — largest-remainder method:
+// quota_i = floor(n * count_i / total), remainder r_i = (n * count_i) % total;
+// missing seats (n - sum(quotas)) go to strata with the largest remainder,
+// ties broken by label name (empty label sorts first). Within a stratum
+// records are shuffled by the same PRNG; the final slice is shuffled once more.
 //
-// Поведение при малом числе объектов в страте: квота floor(...) может быть 0;
-// страт всё равно участвует в распределении остатков и может получить 1 место;
-// take ограничивается размером страта (нельзя выбрать больше, чем есть).
+// Behavior with few objects per stratum: the floor(...) quota may be 0;
+// the stratum still participates in remainder distribution and may win 1
+// seat; take is bounded by stratum size (cannot pick more than exists).
 //
-// Результат полностью детерминирован: одинаковые входные данные + seed →
-// побайтово одинаковый срез (порядок входа должен быть стабильным).
+// The result is fully deterministic: same input + seed → byte-identical
+// slice (input order must be stable).
 func StratifiedSelect[T any](recs []T, n int, rng *rand.Rand, labelOf func(T) *string) []T {
 	total := len(recs)
 	if n >= total {

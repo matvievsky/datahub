@@ -1,6 +1,6 @@
-// Package application содержит прикладные сервисы DataHub (Фаза 2):
-// bulk_upsert записей, атомарную публикацию версий и массовую вставку
-// аннотаций и эмбеддингов. Сервисы общие для HTTP API и CLI-импортёра.
+// Package application holds DataHub application services (Phase 2):
+// bulk_upsert of records, atomic version publishing, and bulk annotation
+// and embedding inserts. Shared by the HTTP API and the CLI importer.
 package application
 
 import (
@@ -11,25 +11,25 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/matvievsky/polygon/internal/domain"
+	"github.com/matvievsky/datahub/internal/domain"
 )
 
-// UpsertCounts — результат классификации пакета bulk_upsert.
+// UpsertCounts — result of classifying a bulk_upsert package.
 type UpsertCounts struct {
 	Inserted  int `json:"inserted"`
 	Skipped   int `json:"skipped"`
 	Conflicts int `json:"conflicts"`
 }
 
-// ConflictEntry — детализация одного конфликта ключей.
+// ConflictEntry — details of one key conflict.
 type ConflictEntry struct {
 	ExternalKey string `json:"external_key"`
 	StoredHash  string `json:"stored_hash"`
 	PackageHash string `json:"package_hash"`
 }
 
-// ConflictResult — ошибка уровня application (код 409): пакет отклонён
-// целиком. Вызывающий код обязан откатить транзакцию — частичных вставок нет.
+// ConflictResult — application-level error (code 409): the package is
+// rejected entirely. The caller must roll back the transaction — no partial inserts.
 type ConflictResult struct {
 	Counts  UpsertCounts    `json:"counts"`
 	Details []ConflictEntry `json:"details"`
@@ -44,19 +44,18 @@ const (
 	recordCheckChunk  = 5000
 )
 
-// RecordBulkUpsert — race-safe пакетная вставка записей одной версии.
+// RecordBulkUpsert — race-safe bulk insert of records for one version.
 //
-// Классификация по (version_id, external_key, content_hash):
+// Classification by (version_id, external_key, content_hash):
+//   - new key → insert;
+//   - key and hash match → skipped (noop);
+//   - key exists, hash differs → conflict.
 //
-//   - новый ключ → insert;
-//   - ключ и хэш совпадают → skipped (noop);
-//   - ключ есть, хэш отличается → conflict.
-//
-// Любой конфликт → ConflictResult (409): пакет отклоняется целиком,
-// вызывающий код откатывает транзакцию (частичных вставок нет).
-// Вставка race-safe: INSERT ... ON CONFLICT (version_id, external_key)
-// DO NOTHING + post-check хэшей. В той же транзакции проставляются
-// строки таблицы groups (dataset_id, group_key, split).
+// Any conflict → ConflictResult (409): the package is rejected entirely and
+// the caller rolls back the transaction (no partial inserts). Insert is
+// race-safe: INSERT ... ON CONFLICT (version_id, external_key) DO NOTHING
+// + post-check of hashes. groups rows (dataset_id, group_key, split) are
+// written in the same transaction.
 func RecordBulkUpsert(ctx context.Context, tx pgx.Tx, datasetID, versionID pgtype.UUID, records []domain.RecordInput) (UpsertCounts, *ConflictResult, error) {
 	if len(records) == 0 {
 		return UpsertCounts{}, nil, nil
@@ -69,7 +68,7 @@ func RecordBulkUpsert(ctx context.Context, tx pgx.Tx, datasetID, versionID pgtyp
 			keys = append(keys, r.ExternalKey)
 		}
 	}
-	// 1. Предпроверка существующих ключей: классификация до вставок.
+	// 1. Pre-check existing keys: classify before inserting.
 	existing, err := existingRecordHashes(ctx, tx, versionID, keys)
 	if err != nil {
 		return UpsertCounts{}, nil, err
@@ -89,7 +88,7 @@ func RecordBulkUpsert(ctx context.Context, tx pgx.Tx, datasetID, versionID pgtyp
 			continue
 		}
 		if inPkg[r.ExternalKey] {
-			counts.Skipped++ // дубликат ключа внутри пакета
+			counts.Skipped++ // duplicate key inside the package
 			continue
 		}
 		inPkg[r.ExternalKey] = true
@@ -102,19 +101,19 @@ func RecordBulkUpsert(ctx context.Context, tx pgx.Tx, datasetID, versionID pgtyp
 	if len(toInsert) == 0 {
 		return counts, nil, nil
 	}
-	// 2. Группы пакета: (dataset_id, group_key, split) — ON CONFLICT DO NOTHING.
+	// 2. Package groups: (dataset_id, group_key, split) — ON CONFLICT DO NOTHING.
 	if err := ensureGroups(ctx, tx, datasetID, toInsert); err != nil {
 		return UpsertCounts{}, nil, err
 	}
-	// 3. Вставка записей чанками (race-safe).
+	// 3. Insert records in chunks (race-safe).
 	for start := 0; start < len(toInsert); start += recordInsertChunk {
 		end := min(start+recordInsertChunk, len(toInsert))
 		if err := insertRecordsChunk(ctx, tx, versionID, toInsert[start:end]); err != nil {
 			return UpsertCounts{}, nil, err
 		}
 	}
-	// 4. Post-check: каждый ключ пакета присутствует с ожидаемым хэшем
-	//    (защита от гонки: параллельная вставка того же ключа с другим хэшем).
+	// 4. Post-check: every package key is present with the expected hash
+	//    (race guard: a parallel insert of the same key with another hash).
 	insertedKeys := make([]string, 0, len(toInsert))
 	for _, r := range toInsert {
 		insertedKeys = append(insertedKeys, r.ExternalKey)
@@ -140,8 +139,8 @@ func RecordBulkUpsert(ctx context.Context, tx pgx.Tx, datasetID, versionID pgtyp
 	return counts, nil, nil
 }
 
-// existingRecordHashes — карта external_key → content_hash для существующих
-// записей версии (чанками, чтобы не упираться в лимит параметров).
+// existingRecordHashes — external_key → content_hash map for existing
+// version records (in chunks to stay under the parameter limit).
 func existingRecordHashes(ctx context.Context, tx pgx.Tx, versionID pgtype.UUID, keys []string) (map[string]string, error) {
 	out := make(map[string]string, len(keys))
 	for start := 0; start < len(keys); start += recordCheckChunk {
@@ -169,7 +168,7 @@ func existingRecordHashes(ctx context.Context, tx pgx.Tx, versionID pgtype.UUID,
 	return out, nil
 }
 
-// ensureGroups проставляет строки groups для пакета записей
+// ensureGroups writes groups rows for a record package
 // (UNIQUE(dataset_id, group_key) → ON CONFLICT DO NOTHING).
 func ensureGroups(ctx context.Context, tx pgx.Tx, datasetID pgtype.UUID, records []domain.RecordInput) error {
 	type pair struct{ groupKey, split string }
@@ -202,8 +201,8 @@ func ensureGroups(ctx context.Context, tx pgx.Tx, datasetID pgtype.UUID, records
 	return err
 }
 
-// insertRecordsChunk — multi-row INSERT записей; payload передаётся
-// текстом и приводится к jsonb явным кастом ($n::text::jsonb).
+// insertRecordsChunk — multi-row INSERT of records; payload is passed as
+// text and cast to jsonb explicitly ($n::text::jsonb).
 func insertRecordsChunk(ctx context.Context, tx pgx.Tx, versionID pgtype.UUID, rows []domain.RecordInput) error {
 	if len(rows) == 0 {
 		return nil
