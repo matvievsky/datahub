@@ -61,12 +61,10 @@ func writeError(w http.ResponseWriter, log *slog.Logger, err error) {
 }
 
 func mapError(err error) (int, string, []string) {
-	var appErr *domain.AppError
-	if errors.As(err, &appErr) {
+	if appErr, ok := errors.AsType[*domain.AppError](err); ok {
 		return appErr.Code, appErr.Message, appErr.Details
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch pgErr.Code {
 		case "23505": // unique_violation — key conflict
 			return http.StatusConflict, pgErr.Message, nil

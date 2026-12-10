@@ -100,7 +100,7 @@ func TestBulkIdempotent(t *testing.T) {
 
 	const n = 50
 	recs := make([]domain.RecordInput, 0, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		recs = append(recs, makeRecord(t, "v1", fmt.Sprintf("k%03d", i), fmt.Sprintf("G%02d", i%5), "train", fmt.Sprintf("incident %d", i)))
 	}
 
@@ -196,7 +196,7 @@ func TestPublishedVersionImmutable(t *testing.T) {
 	v1 := newVersion(t, ds, "v1", 1)
 
 	recs := make([]domain.RecordInput, 0, 5)
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		recs = append(recs, makeRecord(t, "v1", fmt.Sprintf("k%d", i), fmt.Sprintf("G%d", i), "train", fmt.Sprintf("text %d", i)))
 	}
 	if _, err := bulkUpsert(t, pool, ds, v1, recs); err != nil {
@@ -387,7 +387,7 @@ func TestKeysetPaginationComplete(t *testing.T) {
 
 	const total = 250
 	recs := make([]domain.RecordInput, 0, total)
-	for i := 0; i < total; i++ {
+	for i := range total {
 		recs = append(recs, makeRecord(t, "v1", fmt.Sprintf("k%03d", i), fmt.Sprintf("G%02d", i%7), "train", fmt.Sprintf("incident %d", i)))
 	}
 	if _, err := bulkUpsert(t, pool, ds, v1, recs); err != nil {
@@ -455,7 +455,7 @@ func TestKeysetPaginationComplete(t *testing.T) {
 		for _, k := range keys {
 			got[k] = true
 		}
-		for i := 0; i < total; i++ {
+		for i := range total {
 			if !got[fmt.Sprintf("k%03d", i)] {
 				t.Fatalf("%s: missing key k%03d", limit, i)
 			}
@@ -741,7 +741,7 @@ func TestReimportDatasetNoDuplicates(t *testing.T) {
 
 	splits := []string{"train", "val", "test"}
 	var recBuf, annBuf, embBuf strings.Builder
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		vk := "v1"
 		if i >= 15 {
 			vk = "v2"

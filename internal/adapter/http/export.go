@@ -110,8 +110,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 // Preflight can reject a legacy payload with 409. Errors reading stored
 // rows are server failures even if their SQLSTATE denotes invalid input.
 func (s *Server) writeExportError(w http.ResponseWriter, err error) {
-	var appErr *domain.AppError
-	if errors.As(err, &appErr) {
+	if appErr, ok := errors.AsType[*domain.AppError](err); ok {
 		s.writeErr(w, appErr)
 		return
 	}

@@ -11,7 +11,7 @@ import (
 func genGroups(n int) ([]string, map[string]int) {
 	keys := make([]string, 0, n)
 	counts := make(map[string]int, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		key := fmt.Sprintf("G-%04d", i)
 		keys = append(keys, key)
 		counts[key] = 4 + i%5

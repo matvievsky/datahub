@@ -31,11 +31,11 @@ func TestPublishRaceConsistentState(t *testing.T) {
 	ctx := context.Background()
 	ds := newDataset(t, "it-publish-race")
 
-	for iter := 0; iter < 5; iter++ {
+	for iter := range 5 {
 		vKey := fmt.Sprintf("v%d", iter)
 		vid := newVersion(t, ds, vKey, iter+1)
 		recs := make([]domain.RecordInput, 0, 100)
-		for i := 0; i < 100; i++ {
+		for i := range 100 {
 			recs = append(recs, makeRecord(t, vKey, fmt.Sprintf("k%03d", i), fmt.Sprintf("G%02d", i%5), "train", fmt.Sprintf("race %d %d", iter, i)))
 		}
 		if _, err := bulkUpsert(t, pool, ds, vid, recs); err != nil {
@@ -46,7 +46,7 @@ func TestPublishRaceConsistentState(t *testing.T) {
 		errs := make([]error, 2)
 		var wg sync.WaitGroup
 		start := make(chan struct{})
-		for g := 0; g < 2; g++ {
+		for g := range 2 {
 			wg.Add(1)
 			go func(g int) {
 				defer wg.Done()
@@ -58,7 +58,7 @@ func TestPublishRaceConsistentState(t *testing.T) {
 		wg.Wait()
 
 		okCount := 0
-		for g := 0; g < 2; g++ {
+		for g := range 2 {
 			if errs[g] == nil {
 				okCount++
 				if results[g].Status != "published" {
@@ -92,7 +92,7 @@ func TestPublishRaceConsistentState(t *testing.T) {
 		if count != wantCount || checksum != wantSum {
 			t.Fatalf("iter %d: stored (%d, %s) != computed (%d, %s)", iter, count, checksum, wantCount, wantSum)
 		}
-		for g := 0; g < 2; g++ {
+		for g := range 2 {
 			if errs[g] == nil && results[g].VersionChecksum != checksum {
 				t.Fatalf("iter %d: returned checksum %s != stored %s", iter, results[g].VersionChecksum, checksum)
 			}
@@ -139,12 +139,12 @@ func TestParallelBulkNoDuplicates(t *testing.T) {
 	ctx := context.Background()
 	ds := newDataset(t, "it-bulk-race")
 
-	for iter := 0; iter < 5; iter++ {
+	for iter := range 5 {
 		vKey := fmt.Sprintf("v%d", iter)
 		vid := newVersion(t, ds, vKey, iter+1)
 		recs := make([]domain.RecordInput, 0, 100)
 		hashes := make([]string, 0, 100)
-		for i := 0; i < 100; i++ {
+		for i := range 100 {
 			r := makeRecord(t, vKey, fmt.Sprintf("k%03d", i), fmt.Sprintf("G%02d", i%10), "train", fmt.Sprintf("bulk %d %d", iter, i))
 			recs = append(recs, r)
 			hashes = append(hashes, r.ContentHash)
@@ -160,7 +160,7 @@ func TestParallelBulkNoDuplicates(t *testing.T) {
 		results := make([]result, 2)
 		var wg sync.WaitGroup
 		start := make(chan struct{})
-		for g := 0; g < 2; g++ {
+		for g := range 2 {
 			wg.Add(1)
 			go func(g int) {
 				defer wg.Done()
@@ -185,7 +185,7 @@ func TestParallelBulkNoDuplicates(t *testing.T) {
 		if inserted := results[0].counts.Inserted + results[1].counts.Inserted; inserted != len(recs) {
 			t.Errorf("iter %d: both writers reported %d inserts, want %d", iter, inserted, len(recs))
 		}
-		for g := 0; g < 2; g++ {
+		for g := range 2 {
 			r := results[g]
 			if r.err != nil {
 				t.Fatalf("iter %d g%d: %v", iter, g, r.err)

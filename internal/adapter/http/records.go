@@ -69,8 +69,7 @@ func (s *Server) handleRecordsBulk(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context()) // no-op after Commit
 	counts, err := application.RecordBulkUpsert(r.Context(), tx, ref.DatasetID, ref.ID, req.Records)
-	var conflict *application.BulkConflictError
-	if errors.As(err, &conflict) {
+	if conflict, ok := errors.AsType[*application.BulkConflictError](err); ok {
 		writeJSON(w, http.StatusConflict, bulkConflictResponse{
 			Error: errorDetail{
 				Code:    http.StatusConflict,

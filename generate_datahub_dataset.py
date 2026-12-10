@@ -11,7 +11,7 @@ import hashlib
 import json
 import math
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 LABELS = [
@@ -125,7 +125,7 @@ def make_record(global_index, v1_count, seed):
     text += f" Событие {group_key}." if language == "ru" else f" Incident {group_key}."
     if version == "v2":
         text += " Повторная выгрузка." if language == "ru" else " Re-exported data."
-    start_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    start_time = datetime(2026, 1, 1, tzinfo=UTC)
     event_time = start_time + timedelta(minutes=(local * 17) % 220000)
     payload = {
         "text": text,

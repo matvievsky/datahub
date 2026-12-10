@@ -35,7 +35,7 @@ func TestCanonicalJSONKeyOrderIndependent(t *testing.T) {
 	}
 	// Go randomizes map iteration; canonical output must be
 	// byte-stable across calls.
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		got, err := CanonicalJSON(m)
 		if err != nil {
 			t.Fatalf("CanonicalJSON #%d: %v", i, err)

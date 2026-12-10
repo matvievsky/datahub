@@ -438,8 +438,7 @@ func importEmbeddings(ctx context.Context, pool *pgxpool.Pool, mapping map[recor
 		var e domain.EmbeddingInput
 		if err := json.Unmarshal([]byte(text), &e); err != nil {
 			kind := "parse"
-			var validation *domain.AppError
-			if errors.As(err, &validation) {
+			if _, ok := errors.AsType[*domain.AppError](err); ok {
 				kind = "invalid"
 			}
 			*invalid = append(*invalid, InvalidRow{File: "embeddings.jsonl", Line: line, Kind: kind, Reason: err.Error()})

@@ -14,8 +14,7 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) boo
 	dec := json.NewDecoder(r.Body)
 	dec.UseNumber()
 	if err := dec.Decode(dst); err != nil {
-		var validation *domain.AppError
-		if errors.As(err, &validation) {
+		if validation, ok := errors.AsType[*domain.AppError](err); ok {
 			s.writeErr(w, validation)
 			return false
 		}

@@ -236,10 +236,7 @@ func benchServerInfo(ctx context.Context, pool *pgxpool.Pool) (string, error) {
 // space; standard approach for synthetic ANN benchmarks, recall is computed
 // against exact search over the same corpus).
 func sampleBenchQueries(ctx context.Context, pool *pgxpool.Pool, n int, corpus benchCorpus) ([][]float64, error) {
-	stride := int(corpus.embeddings) / n
-	if stride < 1 {
-		stride = 1
-	}
+	stride := max(int(corpus.embeddings)/n, 1)
 	rows, err := pool.Query(ctx, fmt.Sprintf(
 		"SELECT embedding::text FROM embeddings WHERE id %% %d = 0 ORDER BY id LIMIT %d", stride, n))
 	if err != nil {
@@ -445,7 +442,7 @@ func benchHNSWSection(ctx context.Context, w io.Writer, pool *pgxpool.Pool, opts
 		}
 		var samples []float64
 		recalls := make([]float64, 0, 2)
-		for p := 0; p < 2; p++ {
+		for range 2 {
 			s, r, err := benchANNPass(ctx, conn, queries, exact, opts.TopK)
 			if err != nil {
 				return err
@@ -613,7 +610,7 @@ func benchBulkSection(ctx context.Context, w io.Writer, pool *pgxpool.Pool, opts
 // the domain's canonical function.
 func benchPackage(iter, n int) ([]domain.RecordInput, error) {
 	recs := make([]domain.RecordInput, 0, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		groupKey := fmt.Sprintf("bench-group-%d", i%250)
 		split := "train"
 		externalKey := fmt.Sprintf("bench-%d-%06d", iter, i)
@@ -668,7 +665,7 @@ func benchCountRows(ctx context.Context, q benchQuerier, sql string, args ...any
 
 func benchParseEFList(s string) ([]int, error) {
 	var out []int
-	for _, part := range strings.Split(s, ",") {
+	for part := range strings.SplitSeq(s, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
@@ -708,12 +705,7 @@ func benchPercentile(sorted []float64, p float64) float64 {
 		return 0
 	}
 	rank := int(math.Ceil(p / 100 * float64(len(sorted))))
-	if rank < 1 {
-		rank = 1
-	}
-	if rank > len(sorted) {
-		rank = len(sorted)
-	}
+	rank = min(max(rank, 1), len(sorted))
 	return sorted[rank-1]
 }
 

@@ -53,10 +53,7 @@ func printImportReport(r *application.ImportReport) {
 	}
 	if len(r.Invalid) > 0 {
 		fmt.Printf("invalid rows: %d\n", len(r.Invalid))
-		limit := len(r.Invalid)
-		if limit > 20 {
-			limit = 20
-		}
+		limit := min(len(r.Invalid), 20)
 		for _, ir := range r.Invalid[:limit] {
 			fmt.Printf("  %s:%d [%s] %s\n", ir.File, ir.Line, ir.Kind, ir.Reason)
 		}
