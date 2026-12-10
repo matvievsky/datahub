@@ -16,6 +16,14 @@ type DatasetStats struct {
 	Versions      []statsVersion `json:"versions"`
 }
 
+func (s *Service) DatasetStatus(ctx context.Context, id string) (string, error) {
+	return DatasetStatus(ctx, s.pool, id)
+}
+
+func (s *Service) DatasetStats(ctx context.Context, id string) (DatasetStats, error) {
+	return GetDatasetStats(ctx, s.pool, id)
+}
+
 type splitCounts struct {
 	Train int64 `json:"train"`
 	Val   int64 `json:"val"`

@@ -17,19 +17,20 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/matvievsky/datahub/internal/application"
 	"github.com/matvievsky/datahub/internal/config"
 )
 
 // Server holds dependencies for HTTP handlers.
 type Server struct {
-	pool *pgxpool.Pool
-	cfg  config.Config
-	log  *slog.Logger
+	app *application.Service
+	cfg config.Config
+	log *slog.Logger
 }
 
 // NewServer wires the server.
 func NewServer(pool *pgxpool.Pool, cfg config.Config, log *slog.Logger) *Server {
-	return &Server{pool: pool, cfg: cfg, log: log}
+	return &Server{app: application.NewService(pool), cfg: cfg, log: log}
 }
 
 // Router builds the chi router with all contract endpoints (README.md,
@@ -104,9 +105,7 @@ func (s *Server) Run(ctx context.Context) error {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
-	dbOK := s.pool.Ping(ctx) == nil
+	dbOK := s.app.CheckDatabase(r.Context()) == nil
 
 	w.Header().Set("Content-Type", "application/json")
 	if !dbOK {

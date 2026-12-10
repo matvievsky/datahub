@@ -373,15 +373,7 @@ func importAnnotations(ctx context.Context, pool *pgxpool.Pool, mapping map[reco
 				Reason: fmt.Sprintf("%s/%s", a.VersionKey, a.ExternalKey)})
 			continue
 		}
-		var conf *string
-		if len(a.Confidence) > 0 {
-			s := a.Confidence.String()
-			conf = &s
-		}
-		buf = append(buf, AnnotationRow{
-			RecordID: id, AnnotationKey: a.AnnotationKey, AnnotationType: a.AnnotationType,
-			Value: a.Value, Annotator: a.Annotator, Confidence: conf,
-		})
+		buf = append(buf, annotationRow(id, a))
 		if len(buf) >= annotationFlushChunk {
 			if err := flush(); err != nil {
 				return err
@@ -454,7 +446,7 @@ func importEmbeddings(ctx context.Context, pool *pgxpool.Pool, mapping map[recor
 				Reason: fmt.Sprintf("%s/%s", e.VersionKey, e.ExternalKey)})
 			continue
 		}
-		buf = append(buf, EmbeddingRow{RecordID: id, Model: e.EmbeddingModel, VectorText: FormatVector(e.Vector)})
+		buf = append(buf, embeddingRow(id, e))
 		if len(buf) >= embeddingFlushChunk {
 			if err := flush(); err != nil {
 				return err

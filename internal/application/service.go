@@ -1,6 +1,4 @@
-// Package application holds DataHub application services:
-// bulk_upsert of records, atomic version publishing, and bulk annotation
-// and embedding inserts. Shared by the HTTP API and the CLI importer.
+// Package application implements DataHub's dataset operations for the API and CLI.
 package application
 
 import (
@@ -8,12 +6,26 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/matvievsky/datahub/internal/domain"
 )
+
+type Service struct {
+	pool *pgxpool.Pool
+}
+
+func NewService(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
+
+func (s *Service) CheckDatabase(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return s.pool.Ping(ctx)
+}
 
 // UpsertCounts — result of classifying a bulk_upsert package.
 type UpsertCounts struct {

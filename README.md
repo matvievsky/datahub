@@ -168,8 +168,8 @@ cmd/datahub/            операторский CLI: migrate, migrate-version, 
 cmd/datahub-api/        HTTP API server binary (основной процесс контейнера)
 internal/config/        загрузка env-конфигурации
 internal/domain/        канонический хэш, валидация, доменные ошибки
-internal/application/   bulk_upsert, publish, импорт JSONL, sampling, split
-internal/adapter/http/  chi-роутер: 14 маршрутов (контракт ниже)
+internal/application/   операции с датасетами и версиями, SQL, транзакции, импорт и экспорт
+internal/adapter/http/  маршрутизация chi, разбор запросов, HTTP-ответы и потоковая передача JSONL
 internal/adapter/postgres/ пул pgx, запуск миграций
 internal/migrations/    embedded SQL (golang-migrate)
 internal/integration/   integration + concurrency тесты (datahub_it)
@@ -427,9 +427,9 @@ make spec-check   # сравнить YAML и сверить методы, пут
 ```
 
 Команды используют Go ≥1.27. При первом запуске Go скачивает закреплённые версии
-`apispec` и `yq`. Правило в `openapi/chi-actions.yq` сохраняет буквальные суффиксы
-`:bulk` и `:publish`. Команда `make hooks` включает автоматическое обновление
-спецификации перед коммитом.
+`apispec` и `yq`. Правила в `openapi/contract.yq` сохраняют суффиксы
+`:bulk` и `:publish` и указывают схему ответа для ошибок валидации.
+Команда `make hooks` включает автоматическое обновление спецификации перед коммитом.
 
 ## Что проверяют открытые тесты и чего они не проверяют
 

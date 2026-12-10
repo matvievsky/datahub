@@ -10,6 +10,7 @@ import (
 
 // Application-level error codes (match the HTTP codes from README).
 const (
+	CodeBadRequest = 400 // invalid request parameters
 	CodeValidation = 422 // invalid data: package not written
 	CodeConflict   = 409 // key conflict / attempt to edit a published version
 	CodeNotFound   = 404 // entity not found

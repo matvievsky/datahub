@@ -23,3 +23,9 @@ typeMapping:
 naming:
   operationId: method-path
   schemaNames: short
+
+# The HTTP adapter maps domain.ValidationError to its standard 422 envelope.
+framework:
+  responsePatterns:
+    - callRegex: '^ValidationError$'
+      defaultStatus: 422

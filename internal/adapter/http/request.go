@@ -18,6 +18,7 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) boo
 			s.writeErr(w, validation)
 			return false
 		}
+		// Decoder messages include Go type names, so request aliases retain their original types.
 		writeBadRequest(w, "invalid JSON body: %v", err)
 		return false
 	}

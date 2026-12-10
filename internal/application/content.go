@@ -28,6 +28,25 @@ type EmbeddingRow struct {
 	VectorText string `json:"-"` // "[v1,v2,...]" text literal for the ::vector cast
 }
 
+func annotationRow(recordID int64, input domain.AnnotationInput) AnnotationRow {
+	row := AnnotationRow{
+		RecordID:       recordID,
+		AnnotationKey:  input.AnnotationKey,
+		AnnotationType: input.AnnotationType,
+		Value:          input.Value,
+		Annotator:      input.Annotator,
+	}
+	if input.Confidence != "" {
+		confidence := input.Confidence.String()
+		row.Confidence = &confidence
+	}
+	return row
+}
+
+func embeddingRow(recordID int64, input domain.EmbeddingInput) EmbeddingRow {
+	return EmbeddingRow{RecordID: recordID, Model: input.EmbeddingModel, VectorText: FormatVector(input.Vector)}
+}
+
 // embeddingPair — unique (record_id, embedding_model) pair.
 type embeddingPair struct {
 	recordID int64

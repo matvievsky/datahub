@@ -10,7 +10,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/matvievsky/datahub/internal/domain"
 )
+
+// ValidateSplit accepts an empty filter to include all splits.
+func ValidateSplit(split string) error {
+	if split != "" && !domain.ValidSplits[split] {
+		return domain.ValidationError("split must be one of train/val/test")
+	}
+	return nil
+}
 
 // Target shares of the train/val/test splits (80/10/10 guideline).
 const (

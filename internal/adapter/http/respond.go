@@ -38,18 +38,10 @@ func writeBadRequest(w http.ResponseWriter, format string, args ...any) {
 	}})
 }
 
-// writeUnprocessable — validation rule violation: 422.
-func writeUnprocessable(w http.ResponseWriter, format string, args ...any) {
-	writeJSON(w, http.StatusUnprocessableEntity, errorBody{Error: errorDetail{
-		Code:    http.StatusUnprocessableEntity,
-		Message: fmt.Sprintf(format, args...),
-	}})
-}
-
 func (s *Server) writeErr(w http.ResponseWriter, err error) { writeError(w, s.log, err) }
 
 // writeError maps an error to an HTTP code per the contract:
-// domain AppError carries a code (422/409/404); PostgreSQL errors map
+// domain AppError carries a code (400/404/409/422); PostgreSQL errors map
 // by SQLSTATE (uniqueness → 409, CHECK/FK/NOT NULL → 422, broken uuid → 400,
 // immutability trigger → 409); anything else → 500.
 func writeError(w http.ResponseWriter, log *slog.Logger, err error) {

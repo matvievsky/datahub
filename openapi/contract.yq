@@ -11,3 +11,5 @@
   del(.paths[$generated]) |
   del(.paths[$path].post.parameters[] | select(.in == "path" and .name == $verb))
 ) | .paths |= sort_keys(.)
+# Validation errors returned by application operations share the HTTP error envelope.
+| (.paths[][].responses | select(has("422")) | .["422"].content."application/json".schema) = {"$ref": "#/components/schemas/errorBody"}

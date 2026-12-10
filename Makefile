@@ -129,7 +129,7 @@ spec:               ## Regenerate openapi/openapi.yaml from Go code (apispec)
 	@set -e; dir=$$(mktemp -d "$$(dirname "$(SPEC_OUT)")/.apispec.XXXXXX"); \
 	trap 'rm -rf "$$dir"' EXIT; \
 	GOFLAGS="$${GOFLAGS:+$$GOFLAGS }-tags=datahub_specgen" go run github.com/ehabterra/apispec/cmd/apispec@v0.5.12 -d . --config openapi/apispec.yaml -o "$$dir/openapi.yaml" --strict; \
-	go run github.com/mikefarah/yq/v4@v4.54.1 -i --from-file openapi/chi-actions.yq "$$dir/openapi.yaml"; \
+	go run github.com/mikefarah/yq/v4@v4.54.1 -i --from-file openapi/contract.yq "$$dir/openapi.yaml"; \
 	mv "$$dir/openapi.yaml" "$(SPEC_OUT)"
 
 spec-check:         ## Regenerate to a temp file and diff; non-zero exit on drift

@@ -37,6 +37,13 @@ func TestOpenAPISpecRoute(t *testing.T) {
 	}
 	type operation struct {
 		Parameters []parameter
+		Responses  map[string]struct {
+			Content map[string]struct {
+				Schema struct {
+					Ref string `yaml:"$ref"`
+				}
+			}
+		}
 	}
 	var spec struct {
 		OpenAPI string
@@ -50,6 +57,14 @@ func TestOpenAPISpecRoute(t *testing.T) {
 	}
 	if !strings.HasPrefix(spec.OpenAPI, "3.") {
 		t.Errorf("openapi = %q, want a 3.x version", spec.OpenAPI)
+	}
+	export := spec.Paths["/versions/{versionID}/export"].Operations["get"]
+	if ref := export.Responses["200"].Content["application/x-ndjson"].Schema.Ref; ref != "#/components/schemas/exportItem" {
+		t.Errorf("export must document the JSONL record type, got %q", ref)
+	}
+	create := spec.Paths["/datasets"].Operations["post"]
+	if ref := create.Responses["422"].Content["application/json"].Schema.Ref; ref != "#/components/schemas/errorBody" {
+		t.Errorf("dataset validation must document the API error body, got %q", ref)
 	}
 	placeholder := regexp.MustCompile(`\{([^}]+)\}`)
 	err := chi.Walk(router.(chi.Routes), func(method, path string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {

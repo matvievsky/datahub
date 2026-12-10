@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 
-if git diff --cached --quiet -- '*.go' go.mod go.sum Makefile openapi/apispec.yaml openapi/chi-actions.yq; then
+if git diff --cached --quiet -- '*.go' go.mod go.sum Makefile openapi/apispec.yaml openapi/contract.yq; then
   exit 0
 fi
 

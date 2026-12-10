@@ -25,23 +25,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  created_at:
-                    type: string
-                    format: date-time
-                  dataset_key:
-                    type: string
-                  description:
-                    type: string
-                  id:
-                    type: string
-                  name:
-                    type: string
-                  status:
-                    type: string
-                  task_type:
-                    type: string
+                $ref: '#/components/schemas/CreatedDataset'
         "400":
           description: Bad Request
           content:
@@ -97,16 +81,15 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  dataset_id:
-                    type: string
-                  versions:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/versionItem'
+                $ref: '#/components/schemas/DatasetVersions'
         "422":
           description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+        default:
+          description: Status code could not be determined
           content:
             application/json:
               schema:
@@ -124,14 +107,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                author:
-                  type: string
-                version_key:
-                  type: string
-                version_number:
-                  type: integer
+              $ref: '#/components/schemas/VersionInput'
         required: true
       responses:
         "201":
@@ -139,20 +115,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  author:
-                    type: string
-                  dataset_id:
-                    type: string
-                  id:
-                    type: string
-                  status:
-                    type: string
-                  version_key:
-                    type: string
-                  version_number:
-                    type: integer
+                $ref: '#/components/schemas/CreatedVersion'
         "400":
           description: Bad Request
           content:
@@ -254,6 +217,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/errorBody'
+        "422":
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
   /search/similar:
     post:
       summary: 'handleSearchSimilar — POST /search/similar: find similar records by vector with version/split/model filters (filters applied before result formation; score — cosine similarity, descending).'
@@ -262,18 +231,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                embedding_model:
-                  type: string
-                query_vector:
-                  $ref: '#/components/schemas/Vector'
-                split:
-                  type: string
-                top_k:
-                  type: integer
-                version_id:
-                  type: string
+              $ref: '#/components/schemas/SimilarityQuery'
         required: true
       responses:
         "200":
@@ -315,16 +273,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  record_count:
-                    type: integer
-                  status:
-                    type: string
-                  version_checksum:
-                    type: string
-                  version_key:
-                    type: string
+                $ref: '#/components/schemas/VersionChecksum'
         default:
           description: Status code could not be determined
           content:
@@ -366,6 +315,12 @@ paths:
                     type: integer
         "400":
           description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
+        "422":
+          description: Unprocessable Entity
           content:
             application/json:
               schema:
@@ -510,6 +465,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/bulkConflictResponse'
+        "422":
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
   /versions/{versionID}/sample:
     get:
       summary: 'handleSample — GET /versions/{id}/sample?split=&n=&strategy=&seed=: random or stratified sample.'
@@ -584,6 +545,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VersionState'
+        "422":
+          description: Unprocessable Entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
         default:
           description: Status code could not be determined
           content:
@@ -621,6 +588,39 @@ components:
           type: string
         stored_hash:
           type: string
+    CreatedDataset:
+      type: object
+      properties:
+        created_at:
+          type: string
+          format: date-time
+        dataset_key:
+          type: string
+        description:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+        task_type:
+          type: string
+    CreatedVersion:
+      type: object
+      properties:
+        author:
+          type: string
+        dataset_id:
+          type: string
+        id:
+          type: string
+        status:
+          type: string
+        version_key:
+          type: string
+        version_number:
+          type: integer
     DatasetInput:
       type: object
       description: DatasetInput is the creation metadata shared by POST /datasets and datasets.json.
@@ -647,6 +647,15 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/statsVersion'
+    DatasetVersions:
+      type: object
+      properties:
+        dataset_id:
+          type: string
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/versionItem'
     EmbeddingInput:
       type: object
       description: EmbeddingInput — an embedding from the JSONL stream.
@@ -675,6 +684,19 @@ components:
           type: string
         version_key:
           type: string
+    SimilarityQuery:
+      type: object
+      properties:
+        embedding_model:
+          type: string
+        query_vector:
+          $ref: '#/components/schemas/Vector'
+        split:
+          type: string
+        top_k:
+          type: integer
+        version_id:
+          type: string
     Vector:
       type: array
       description: |-
@@ -682,6 +704,26 @@ components:
         Cosine search requires a finite, nonzero squared norm at this precision.
       items:
         type: number
+    VersionChecksum:
+      type: object
+      properties:
+        record_count:
+          type: integer
+        status:
+          type: string
+        version_checksum:
+          type: string
+        version_key:
+          type: string
+    VersionInput:
+      type: object
+      properties:
+        author:
+          type: string
+        version_key:
+          type: string
+        version_number:
+          type: integer
     VersionState:
       type: object
       description: VersionState — version state (for the publish response and idempotent retries).
