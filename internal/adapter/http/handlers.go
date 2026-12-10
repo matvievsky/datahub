@@ -1,12 +1,12 @@
 package http
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -115,14 +115,13 @@ func (s *Server) resolveVersion(ctx context.Context, idStr string) (versionRef, 
 	return ref, nil
 }
 
-// requireDataset checks dataset existence: unknown id → 404.
-func (s *Server) requireDataset(ctx context.Context, idStr string) error {
-	var one int
-	err := s.pool.QueryRow(ctx, `SELECT 1 FROM datasets WHERE id = $1::uuid`, idStr).Scan(&one)
+func (s *Server) datasetStatus(ctx context.Context, idStr string) (string, error) {
+	var status string
+	err := s.pool.QueryRow(ctx, `SELECT status FROM datasets WHERE id = $1::uuid`, idStr).Scan(&status)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return &domain.AppError{Code: domain.CodeNotFound, Message: "dataset not found"}
+		return "", &domain.AppError{Code: domain.CodeNotFound, Message: "dataset not found"}
 	}
-	return err
+	return status, err
 }
 
 func (s *Server) writeErr(w http.ResponseWriter, err error) { writeError(w, s.log, err) }
@@ -132,7 +131,16 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) boo
 	dec := json.NewDecoder(r.Body)
 	dec.UseNumber()
 	if err := dec.Decode(dst); err != nil {
+		var validation *domain.AppError
+		if errors.As(err, &validation) {
+			s.writeErr(w, validation)
+			return false
+		}
 		writeBadRequest(w, "invalid JSON body: %v", err)
+		return false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		writeBadRequest(w, "unexpected data after JSON value")
 		return false
 	}
 	return true
@@ -144,12 +152,7 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) boo
 
 // handleCreateDataset — POST /datasets: create a dataset (201, id field).
 func (s *Server) handleCreateDataset(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		DatasetKey  string `json:"dataset_key"`
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		TaskType    string `json:"task_type"`
-	}
+	var req domain.DatasetInput
 	if !s.decodeJSON(w, r, &req) {
 		return
 	}
@@ -157,13 +160,13 @@ func (s *Server) handleCreateDataset(w http.ResponseWriter, r *http.Request) {
 		writeUnprocessable(w, "dataset_key is required")
 		return
 	}
-	var id string
+	var id, status string
 	var createdAt time.Time
 	err := s.pool.QueryRow(r.Context(),
-		`INSERT INTO datasets (dataset_key, name, description, task_type)
-		 VALUES ($1, $2, $3, $4)
-		 RETURNING id::text, created_at`,
-		req.DatasetKey, req.Name, req.Description, req.TaskType).Scan(&id, &createdAt)
+		`INSERT INTO datasets (dataset_key, name, description, task_type, status)
+		 VALUES ($1, $2, $3, $4, $5)
+		 RETURNING id::text, status, created_at`,
+		req.DatasetKey, req.Name, req.Description, req.TaskType, req.InitialStatus()).Scan(&id, &status, &createdAt)
 	if err != nil {
 		s.writeErr(w, err) // duplicate dataset_key → 23505 → 409
 		return
@@ -174,6 +177,7 @@ func (s *Server) handleCreateDataset(w http.ResponseWriter, r *http.Request) {
 		"name":        req.Name,
 		"description": req.Description,
 		"task_type":   req.TaskType,
+		"status":      status,
 		"created_at":  createdAt,
 	})
 }
@@ -181,7 +185,7 @@ func (s *Server) handleCreateDataset(w http.ResponseWriter, r *http.Request) {
 // handleCreateVersion — POST /datasets/{id}/versions: create a draft version (201).
 func (s *Server) handleCreateVersion(w http.ResponseWriter, r *http.Request) {
 	datasetID := chi.URLParam(r, "datasetID")
-	if err := s.requireDataset(r.Context(), datasetID); err != nil {
+	if _, err := s.datasetStatus(r.Context(), datasetID); err != nil {
 		s.writeErr(w, err)
 		return
 	}
@@ -227,7 +231,7 @@ func (s *Server) handleCreateVersion(w http.ResponseWriter, r *http.Request) {
 // versions with an optional status filter.
 func (s *Server) handleListVersions(w http.ResponseWriter, r *http.Request) {
 	datasetID := chi.URLParam(r, "datasetID")
-	if err := s.requireDataset(r.Context(), datasetID); err != nil {
+	if _, err := s.datasetStatus(r.Context(), datasetID); err != nil {
 		s.writeErr(w, err)
 		return
 	}
@@ -275,7 +279,8 @@ func (s *Server) handleListVersions(w http.ResponseWriter, r *http.Request) {
 // stats (records_by_split, annotated_records, annotation_coverage).
 func (s *Server) handleDatasetStats(w http.ResponseWriter, r *http.Request) {
 	datasetID := chi.URLParam(r, "datasetID")
-	if err := s.requireDataset(r.Context(), datasetID); err != nil {
+	status, err := s.datasetStatus(r.Context(), datasetID)
+	if err != nil {
 		s.writeErr(w, err)
 		return
 	}
@@ -314,12 +319,17 @@ func (s *Server) handleDatasetStats(w http.ResponseWriter, r *http.Request) {
 			out[i].AnnotationCoverage = float64(out[i].AnnotatedRecords) / float64(total)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"dataset_id": datasetID, "versions": out})
+	writeJSON(w, http.StatusOK, map[string]any{"dataset_id": datasetID, "dataset_status": status, "versions": out})
 }
 
 // ---------------------------------------------------------------------------
 // Version records
 // ---------------------------------------------------------------------------
+
+type bulkConflictResponse struct {
+	Error     errorDetail                 `json:"error"`
+	Conflicts []application.ConflictEntry `json:"conflicts"`
+}
 
 // handleRecordsBulk — POST /versions/{id}/records:bulk: bulk record load via
 // application.RecordBulkUpsert (idempotent on (version_id, external_key);
@@ -346,21 +356,10 @@ func (s *Server) handleRecordsBulk(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"inserted": 0, "skipped": 0, "conflicts": []any{}})
 		return
 	}
-	// Domain validation before write: canonical content_hash, split, payload.text,
-	// group_key → one split invariant over known groups mappings.
-	knownGroups, err := application.LoadKnownGroups(r.Context(), s.pool, ref.DatasetID)
-	if err != nil {
-		s.writeErr(w, err)
-		return
-	}
-	for i := range req.Records {
-		rec := req.Records[i]
-		if err := domain.ValidateRecord(rec, knownGroups); err != nil {
-			s.writeErr(w, err) // 422: package not written
+	for _, rec := range req.Records {
+		if err := domain.ValidateRecord(rec, nil); err != nil {
+			s.writeErr(w, err)
 			return
-		}
-		if _, ok := knownGroups[rec.GroupKey]; !ok {
-			knownGroups[rec.GroupKey] = rec.Split
 		}
 	}
 	tx, err := s.pool.Begin(r.Context())
@@ -369,20 +368,20 @@ func (s *Server) handleRecordsBulk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context()) // no-op after Commit
-	counts, conflict, err := application.RecordBulkUpsert(r.Context(), tx, ref.DatasetID, ref.ID, req.Records)
-	if err != nil {
-		s.writeErr(w, err)
+	counts, err := application.RecordBulkUpsert(r.Context(), tx, ref.DatasetID, ref.ID, req.Records)
+	var conflict *application.BulkConflictError
+	if errors.As(err, &conflict) {
+		writeJSON(w, http.StatusConflict, bulkConflictResponse{
+			Error: errorDetail{
+				Code:    http.StatusConflict,
+				Message: "bulk upsert conflict: different content_hash values for the same external_key; the whole package was rolled back",
+			},
+			Conflicts: conflict.Details,
+		})
 		return
 	}
-	if conflict != nil {
-		// 409: package rejected entirely (defer rollback), no partial inserts.
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error": map[string]any{
-				"code":    http.StatusConflict,
-				"message": "bulk upsert conflict: content_hash mismatch for existing record(s); the whole package was rolled back",
-			},
-			"conflicts": conflict.Details,
-		})
+	if err != nil {
+		s.writeErr(w, err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
@@ -450,7 +449,7 @@ func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	args = append(args, limit+1)
 	query := fmt.Sprintf(`SELECT id, external_key, group_key, split, payload, content_hash, created_at
-		FROM records WHERE %s ORDER BY created_at DESC, id DESC LIMIT $%d`,
+		FROM readable_records WHERE %s ORDER BY created_at DESC, id DESC LIMIT $%d`,
 		strings.Join(conds, " AND "), len(args))
 
 	rows, err := s.pool.Query(r.Context(), query, args...)
@@ -638,9 +637,15 @@ func (s *Server) handleVersionChecksum(w http.ResponseWriter, r *http.Request) {
 // Annotations
 // ---------------------------------------------------------------------------
 
+type annotationResult struct {
+	Status        string `json:"status"`
+	RecordID      int64  `json:"record_id"`
+	AnnotationKey string `json:"annotation_key"`
+}
+
 // handleCreateAnnotation — POST /records/{id}/annotations: annotate a record
-// from a draft version (201). Validation via domain.ValidateAnnotation
-// (confidence ∈ [0,1]); writing to a published version → 409.
+// from a draft version. A new annotation returns 201, an identical replay
+// returns 200, and a conflicting annotation key or immutable version returns 409.
 func (s *Server) handleCreateAnnotation(w http.ResponseWriter, r *http.Request) {
 	recordID, err := strconv.ParseInt(chi.URLParam(r, "recordID"), 10, 64)
 	if err != nil || recordID < 1 {
@@ -693,7 +698,8 @@ func (s *Server) handleCreateAnnotation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if _, err := application.AnnotationBulkInsert(r.Context(), tx, []application.AnnotationRow{row}); err != nil {
+	counts, err := application.AnnotationBulkInsert(r.Context(), tx, []application.AnnotationRow{row})
+	if err != nil {
 		s.writeErr(w, err)
 		return
 	}
@@ -701,121 +707,18 @@ func (s *Server) handleCreateAnnotation(w http.ResponseWriter, r *http.Request) 
 		s.writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"status":         "created",
-		"record_id":      recordID,
-		"annotation_key": a.AnnotationKey,
-	})
+	response := annotationResult{Status: "created", RecordID: recordID, AnnotationKey: a.AnnotationKey}
+	if counts.Inserted == 0 {
+		response.Status = "skipped"
+		writeJSON(w, http.StatusOK, response)
+		return
+	}
+	writeJSON(w, http.StatusCreated, response)
 }
 
 // ---------------------------------------------------------------------------
 // Sampling, export, search
 // ---------------------------------------------------------------------------
-
-// labeledRecord — a sample record with its canonical label (annotator_a).
-type labeledRecord struct {
-	item           recordItem
-	CanonicalLabel *string
-}
-
-// handleSample — GET /versions/{id}/sample?split=&n=&strategy=&seed=:
-// random or stratified sample. Stratification by canonical label
-// (annotator_a), largest-remainder quotas, ties broken by label name.
-func (s *Server) handleSample(w http.ResponseWriter, r *http.Request) {
-	ref, err := s.resolveVersion(r.Context(), chi.URLParam(r, "versionID"))
-	if err != nil {
-		s.writeErr(w, err)
-		return
-	}
-	q := r.URL.Query()
-
-	split := q.Get("split")
-	if split != "" && !domain.ValidSplits[split] {
-		writeUnprocessable(w, "split must be one of train/val/test")
-		return
-	}
-	n := 10
-	if ns := q.Get("n"); ns != "" {
-		parsed, perr := strconv.Atoi(ns)
-		if perr != nil || parsed < 1 || parsed > 10000 {
-			writeBadRequest(w, "n must be an integer between 1 and 10000")
-			return
-		}
-		n = parsed
-	}
-	strategy := q.Get("strategy")
-	if strategy == "" {
-		strategy = "random"
-	}
-	if strategy != "random" && strategy != "stratified" {
-		writeUnprocessable(w, "strategy must be one of random/stratified")
-		return
-	}
-	var seed int64
-	if ss := q.Get("seed"); ss != "" {
-		parsed, perr := strconv.ParseInt(ss, 10, 64)
-		if perr != nil {
-			writeBadRequest(w, "seed must be an integer")
-			return
-		}
-		seed = parsed
-	}
-
-	args := []any{ref.ID}
-	where := "r.version_id = $1"
-	if split != "" {
-		where += " AND r.split = $2"
-		args = append(args, split)
-	}
-	query := fmt.Sprintf(`SELECT r.id, r.external_key, r.group_key, r.split, r.payload, r.content_hash, r.created_at,
-		(SELECT a.value->>'label' FROM annotations a
-		 WHERE a.record_id = r.id AND a.annotator = 'annotator_a' AND a.annotation_type = 'label'
-		 ORDER BY a.annotation_key LIMIT 1)
-		FROM records r WHERE %s ORDER BY r.id`, where)
-	rows, err := s.pool.Query(r.Context(), query, args...)
-	if err != nil {
-		s.writeErr(w, err)
-		return
-	}
-	defer rows.Close()
-	recs := make([]labeledRecord, 0)
-	for rows.Next() {
-		var lr labeledRecord
-		var payload []byte
-		var label pgtype.Text
-		if err := rows.Scan(&lr.item.ID, &lr.item.ExternalKey, &lr.item.GroupKey, &lr.item.Split,
-			&payload, &lr.item.ContentHash, &lr.item.CreatedAt, &label); err != nil {
-			s.writeErr(w, err)
-			return
-		}
-		lr.item.Payload = json.RawMessage(payload)
-		if label.Valid {
-			lr.CanonicalLabel = &label.String
-		}
-		recs = append(recs, lr)
-	}
-	if err := rows.Err(); err != nil {
-		s.writeErr(w, err)
-		return
-	}
-
-	rng := rand.New(rand.NewSource(seed))
-	var sel []labeledRecord
-	if strategy == "stratified" {
-		sel = application.StratifiedSelect(recs, n, rng, func(lr labeledRecord) *string { return lr.CanonicalLabel })
-	} else {
-		sel = application.RandomSelect(recs, n, rng)
-	}
-	items := make([]sampleItem, 0, len(sel))
-	for _, lr := range sel {
-		items = append(items, sampleItem{recordItem: lr.item, CanonicalLabel: lr.CanonicalLabel})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items":    items,
-		"strategy": strategy,
-		"n":        len(items),
-	})
-}
 
 // handleExport — GET /versions/{id}/export?format=jsonl&split=: streaming
 // export (application/x-ndjson, one JSON record per line;
@@ -840,6 +743,10 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		writeUnprocessable(w, "split must be one of train/val/test")
 		return
 	}
+	if err := application.CheckLegacyExport(r.Context(), s.pool, ref.ID, split); err != nil {
+		s.writeExportError(w, err)
+		return
+	}
 	args := []any{ref.ID}
 	where := "version_id = $1"
 	if split != "" {
@@ -847,42 +754,68 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		args = append(args, split)
 	}
 	query := fmt.Sprintf(`SELECT id, external_key, group_key, split, payload, content_hash
-		FROM records WHERE %s ORDER BY id`, where)
+		FROM readable_records WHERE %s ORDER BY id`, where)
 	rows, err := s.pool.Query(r.Context(), query, args...)
 	if err != nil {
-		s.writeErr(w, err)
+		s.writeExportError(w, err)
 		return
 	}
 	defer rows.Close()
 
 	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.WriteHeader(http.StatusOK)
-	bw := bufio.NewWriterSize(w, 64*1024)
-	enc := json.NewEncoder(bw)
-	flushed := 0
+	var line bytes.Buffer
+	enc := json.NewEncoder(&line)
+	started := false
 	for rows.Next() {
 		var it exportItem
 		var payload []byte
-		if err := rows.Scan(&it.ID, &it.ExternalKey, &it.GroupKey, &it.Split,
+		if err = rows.Scan(&it.ID, &it.ExternalKey, &it.GroupKey, &it.Split,
 			&payload, &it.ContentHash); err != nil {
-			s.log.Error("export: scan", "error", err)
-			return
+			break
 		}
 		it.Payload = json.RawMessage(payload)
-		if err := enc.Encode(it); err != nil {
-			return // client disconnected
+		if err = enc.Encode(it); err != nil {
+			break
 		}
-		flushed++
-		if flushed%512 == 0 {
-			if err := bw.Flush(); err != nil {
-				return
+		if _, err := line.WriteTo(w); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+		if !started {
+			started = true
+			if err := http.NewResponseController(w).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+				panic(http.ErrAbortHandler)
 			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		s.log.Error("export: rows", "error", err)
+	if err == nil {
+		err = rows.Err()
 	}
-	_ = bw.Flush()
+	if err != nil {
+		if !started {
+			s.writeExportError(w, err)
+			return
+		}
+		// A normal return would make a partial JSONL file look complete.
+		s.log.Error("export interrupted", "error", err)
+		panic(http.ErrAbortHandler)
+	}
+	if !started {
+		w.WriteHeader(http.StatusOK) // successful empty export
+	}
+}
+
+// Preflight can reject a legacy payload with 409. Errors reading stored
+// rows are server failures even if their SQLSTATE denotes invalid input.
+func (s *Server) writeExportError(w http.ResponseWriter, err error) {
+	var appErr *domain.AppError
+	if errors.As(err, &appErr) {
+		s.writeErr(w, appErr)
+		return
+	}
+	s.log.Error("export failed", "error", err)
+	writeJSON(w, http.StatusInternalServerError, errorBody{Error: errorDetail{
+		Code: http.StatusInternalServerError, Message: "internal server error",
+	}})
 }
 
 // handleSearchSimilar — POST /search/similar: find similar records by vector
@@ -890,11 +823,11 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 // score — cosine similarity, descending).
 func (s *Server) handleSearchSimilar(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		VersionID      string    `json:"version_id"`
-		Split          string    `json:"split"`
-		EmbeddingModel string    `json:"embedding_model"`
-		QueryVector    []float64 `json:"query_vector"`
-		TopK           int       `json:"top_k"`
+		VersionID      string        `json:"version_id"`
+		Split          string        `json:"split"`
+		EmbeddingModel string        `json:"embedding_model"`
+		QueryVector    domain.Vector `json:"query_vector"`
+		TopK           int           `json:"top_k"`
 	}
 	if !s.decodeJSON(w, r, &req) {
 		return
@@ -911,7 +844,7 @@ func (s *Server) handleSearchSimilar(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, err) // 422: vector dimension/finite/non-zero
 		return
 	}
-	if req.Split != "" && !domain.ValidSplits[splitValid(req.Split)] {
+	if req.Split != "" && !domain.ValidSplits[req.Split] {
 		writeUnprocessable(w, "split must be one of train/val/test")
 		return
 	}
@@ -931,8 +864,10 @@ func (s *Server) handleSearchSimilar(w http.ResponseWriter, r *http.Request) {
 	}
 
 	query := `SELECT r.external_key, r.id, r.split, r.payload, 1 - (e.embedding <=> $1::vector) AS score
-		FROM embeddings e JOIN records r ON r.id = e.record_id
-		WHERE e.embedding_model = $2 AND r.version_id = $3`
+		FROM embeddings e JOIN readable_records r ON r.id = e.record_id
+		WHERE e.embedding_model = $2 AND r.version_id = $3
+		  AND ` + application.UsableEmbeddingSQL + `
+		  AND (e.embedding <=> $1::vector) <> 'NaN'::double precision`
 	args := []any{application.FormatVector(req.QueryVector), req.EmbeddingModel, ref.ID}
 	n := 3
 	if req.Split != "" {
@@ -967,7 +902,3 @@ func (s *Server) handleSearchSimilar(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
-
-// splitValid — identity membership check in ValidSplits for the
-// "if !ValidSplits[x]" form (separates validation from map indexing).
-func splitValid(s string) string { return s }

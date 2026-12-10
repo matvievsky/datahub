@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
 	"sort"
@@ -24,7 +25,7 @@ func ParseJSON(raw []byte) (any, error) {
 	if err := dec.Decode(&v); err != nil {
 		return nil, fmt.Errorf("parse json: %w", err)
 	}
-	if dec.More() {
+	if _, err := dec.Token(); err != io.EOF {
 		return nil, fmt.Errorf("parse json: trailing data after value")
 	}
 	return v, nil
@@ -39,16 +40,21 @@ func ParseJSON(raw []byte) (any, error) {
 //
 // Reference: tests/helpers.py, content_hash function.
 func ContentHash(groupKey, split string, payloadRaw json.RawMessage) (string, error) {
-	payload, err := ParseJSON(payloadRaw)
+	canon, err := CanonicalRecord(groupKey, split, payloadRaw)
 	if err != nil {
-		return "", fmt.Errorf("content_hash: payload: %w", err)
-	}
-	canon, err := CanonicalJSON(map[string]any{"group_key": groupKey, "split": split, "payload": payload})
-	if err != nil {
-		return "", fmt.Errorf("content_hash: %w", err)
+		return "", err
 	}
 	sum := sha256.Sum256(canon)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// CanonicalRecord returns the exact bytes covered by content_hash.
+func CanonicalRecord(groupKey, split string, payloadRaw json.RawMessage) ([]byte, error) {
+	payload, err := ParseJSON(payloadRaw)
+	if err != nil {
+		return nil, fmt.Errorf("content_hash: payload: %w", err)
+	}
+	return CanonicalJSON(map[string]any{"group_key": groupKey, "split": split, "payload": payload})
 }
 
 // CanonicalJSON serializes a value to canonical JSON: object keys sorted

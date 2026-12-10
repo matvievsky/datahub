@@ -12,6 +12,18 @@ import (
 	"testing"
 )
 
+func TestParseJSONRequiresEndOfInput(t *testing.T) {
+	for _, raw := range []string{`{"text":"ok"}]`, `1}`, `{} {}`, `{"text":"ok"}invalid`} {
+		if _, err := ParseJSON([]byte(raw)); err == nil {
+			t.Errorf("accepted trailing data in %q", raw)
+		}
+	}
+	got, err := ParseJSON([]byte("1 \r\n\t"))
+	if err != nil || got != json.Number("1") {
+		t.Errorf("number followed by whitespace: got %v, %v", got, err)
+	}
+}
+
 func TestCanonicalJSONKeyOrderIndependent(t *testing.T) {
 	// Value types — json.Number (result of ParseJSON/UseNumber), as in
 	// real payloads: CanonicalJSON accepts nil/bool/string/json.Number/

@@ -2,7 +2,8 @@
 #
 # openapi/openapi.yaml is generated from Go code: `make spec` (drift check —
 # `make spec-check`). Do NOT edit openapi.yaml by hand: edits are overwritten
-# on regeneration. All curation lives here only.
+# on regeneration. scripts/openapi_paths.go restores chi's literal custom verbs
+# after generation.
 #
 # Toolchain requirement: Go >= 1.27 (go directive in the project go.mod). The
 # brew apispec binary was built with an older Go and skips project packages

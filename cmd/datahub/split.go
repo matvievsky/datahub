@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 
 	"github.com/matvievsky/datahub/internal/adapter/postgres"
@@ -30,12 +29,14 @@ import (
 // stays clean CSV. --out — file, otherwise stdout.
 func splitCmd(cfg config.Config) *cobra.Command {
 	var (
-		seed int64
-		out  string
+		seed       int64
+		out        string
+		datasetKey string
 	)
 	cmd := &cobra.Command{
 		Use:   "split",
 		Short: "Deterministic train/val/test split (80/10/10) by group_key",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
 			defer cancel()
@@ -45,12 +46,12 @@ func splitCmd(cfg config.Config) *cobra.Command {
 			}
 			defer pool.Close()
 
-			groupKeys, counts, err := fetchGroupCounts(ctx, pool)
+			groupKeys, counts, err := application.LoadSplitGroups(ctx, pool, datasetKey)
 			if err != nil {
 				return fmt.Errorf("load groups: %w", err)
 			}
 			if len(groupKeys) == 0 {
-				return fmt.Errorf("no records in database: run import first")
+				return fmt.Errorf("selected dataset has no records")
 			}
 			assignment := application.AssignSplits(groupKeys, counts, seed)
 			totals := assignment.Totals(counts)
@@ -74,36 +75,9 @@ func splitCmd(cfg config.Config) *cobra.Command {
 		},
 	}
 	cmd.Flags().Int64Var(&seed, "seed", 42, "fixed split seed (determinism)")
+	cmd.Flags().StringVar(&datasetKey, "dataset", "", "dataset key (required when multiple datasets exist)")
 	cmd.Flags().StringVar(&out, "out", "", "CSV output path (empty — stdout)")
 	return cmd
-}
-
-// fetchGroupCounts — group_key and record count per group (records — the
-// counting source: groups without records do not affect the split). Keys
-// are already sorted by the query; AssignSplits sorts itself, but the
-// stable order from SQL makes the data source explicit.
-func fetchGroupCounts(ctx context.Context, pool *pgxpool.Pool) ([]string, map[string]int, error) {
-	rows, err := pool.Query(ctx,
-		`SELECT group_key, count(*)::int AS n FROM records GROUP BY group_key ORDER BY group_key`)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-	keys := []string{}
-	counts := make(map[string]int)
-	for rows.Next() {
-		var key string
-		var n int
-		if err := rows.Scan(&key, &n); err != nil {
-			return nil, nil, err
-		}
-		keys = append(keys, key)
-		counts[key] = n
-	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
-	}
-	return keys, counts, nil
 }
 
 // writeSplitCSV — CSV: header + rows sorted by group_key

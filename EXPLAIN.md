@@ -1,359 +1,499 @@
-# EXPLAIN (ANALYZE, BUFFERS) — DataHub
+# Планы аналитических запросов DataHub
 
-**Окружение**: PostgreSQL 18 + pgvector (Docker, контейнер `datahub-db-1`), dev-БД `datahub`:
-50000 записей / 35360 аннотаций / 10000 эмбеддингов (vector(384)); v1 — published (40000),
-v2 — draft (10000). Дата прогонов: 2026-12-09. Все запросы — read-only.
+10 декабря 2026 года на свежем импорте `mlops_incidents` выполнены шесть запросов из [queries.sql](queries.sql). Для каждого зафиксирован один `EXPLAIN (ANALYZE, BUFFERS)` после прогрева теми же запросами. В таблице приведены время выполнения на сервере и счётчики верхнего узла плана. `shared hit` учитывает повторные обращения к одному блоку. Все шесть планов показали ноль прочитанных shared-блоков.
 
-**Кэш**: время — повторные прогоны (тёплый кэш); первые (холодные) прогоны в 3–10 раз
-медленнее — значения холодного прогона указаны в скобках. Во всех планах Buffers —
-`shared hit`, физических чтений нет (данные помещаются в shared_buffers).
+| Запрос | Строк результата | Время, мс | Shared hit | Временные блоки, чтение / запись |
+|---|---:|---:|---:|---:|
+| Q1. Доля размеченных записей | 6 | 60,445 | 200 652 | 0 / 0 |
+| Q2. Канонические метки | 36 | 59,604 | 135 659 | 0 / 0 |
+| Q2b. Конфликтующие метки | 2 | 52,576 | 135 657 | 0 / 0 |
+| Q3. Изменения между версиями | 1 | 68,641 | 7 796 | 1260 / 420 |
+| Q4. Две страницы по курсору | 200 | 26,665 | 7 491 | 0 / 0 |
+| Q5. Точный и приближённый поиск | 20 | 19,609 | 6 937 | 0 / 0 |
 
-**Индексы** (миграция `0001_init.up.sql`; настройка
-HNSW — ef_search/recall@K — см. BENCH.md):
-- `ix_records_version_split_cursor` ON records (version_id, split, created_at DESC, id DESC)
-- `ix_annotations_record_id` ON annotations (record_id)
-- `uq_embeddings_record_id_embedding_model` ON embeddings (record_id, embedding_model) — UNIQUE
-- `ix_embeddings_embedding_hnsw` ON embeddings USING hnsw (embedding vector_cosine_ops)
-- `ix_dataset_versions_key` ON dataset_versions (dataset_id, version_key)
+## Условия измерения
 
-Настройки планировщика не изменялись, типы сканирования не отключались: отключение
-типов сканирования «ради красивого плана» замедляет реальные запросы. Все планы ниже — выбор планировщика по умолчанию.
+- Apple M4 Max, 16 ядер, 48 GiB памяти, macOS 27.2.1. Docker Desktop предоставил Linux VM 16 CPU и 7,75 GiB памяти, архитектура aarch64.
+- PostgreSQL 18.7 (Debian), pgvector 1.0.0, миграция 5. Генератор с seed 42 дал 50 000 записей, 35 360 аннотаций и 10 000 эмбеддингов размерности 384. Опубликованная `v1` содержит 40 000 записей, черновая `v2` — 10 000.
+- Размер блока 8 KiB, `shared_buffers = 128 MB`, `work_mem = 4 MB`, `maintenance_work_mem = 64 MB`, `effective_cache_size = 4 GB`. Стоимость последовательного чтения страницы равна 1, случайного — 4 (`seq_page_cost` и `random_page_cost`). `jit = on`, `max_parallel_workers_per_gather = 2`.
+- `hnsw.ef_search = 40`, `hnsw.iterative_scan = strict_order`, `hnsw.max_scan_tuples = 20000`, `hnsw.scan_mem_multiplier = 1`. После импорта выполнен `VACUUM (ANALYZE)`. Планировщик использовал штатные настройки образа.
 
----
+## Воспроизведение
 
-## 1. Агрегация — coverage по версиям и split (queries.sql, запрос 1)
+Команды выполняются из корня проекта в Bash. В каталоге `data` нужен канонический набор из `make data`. Команды создают временную базу на свободном порту localhost. В первом проходе можно убрать перенаправление в `/dev/null`, чтобы увидеть результаты самих запросов. Во втором проходе `awk` добавляет директиву EXPLAIN перед первым оператором каждой секции. Подстановка ключа датасета и текст SQL берутся из того же файла.
 
-```text
- Sort  (cost=434902.47..434903.82 rows=540 width=85) (actual time=33.221..33.222 rows=6.00 loops=1)
-   Sort Key: v.version_key, r.split
-   Sort Method: quicksort  Memory: 25kB
-   Buffers: shared hit=843
-   ->  HashAggregate  (cost=434865.81..434877.96 rows=540 width=85) (actual time=33.194..33.198 rows=6.00 loops=1)
-         Group Key: v.version_key, r.split
-         Batches: 1  Memory Usage: 49kB
-         Buffers: shared hit=840
-         ->  Hash Join  (cost=14.46..3490.81 rows=50000 width=45) (actual time=5.253..12.786 rows=50000.00 loops=1)
-               Hash Cond: (r.version_id = v.id)
-               Buffers: shared hit=642
-               ->  Index Only Scan using ix_records_version_split_cursor on records r  (cost=0.41..3342.41 rows=50000 width=29) (actual time=0.025..3.300 rows=50000.00 loops=1)
-                     Heap Fetches: 0
-                     Index Searches: 1
-                     Buffers: shared hit=641
-               ->  Hash  (cost=11.80..11.80 rows=180 width=48) (actual time=5.217..5.217 rows=2.00 loops=1)
-                     Buckets: 1024  Batches: 1  Memory Usage: 9kB
-                     Buffers: shared hit=1
-                     ->  Seq Scan on dataset_versions v  (cost=0.00..11.80 rows=180 width=48) (actual time=5.211..5.211 rows=2.00 loops=1)
-                           Buffers: shared hit=1
-         SubPlan 2
-           ->  Index Only Scan using ix_annotations_record_id on annotations a  (cost=0.29..926.69 rows=35360 width=8) (actual time=0.012..1.554 rows=35360.00 loops=1)
-                 Heap Fetches: 0
-                 Index Searches: 1
-                 Buffers: shared hit=99
-         SubPlan 4
-           ->  Index Only Scan using ix_annotations_record_id on annotations a_1  (cost=0.29..926.69 rows=35360 width=8) (actual time=0.004..1.338 rows=35360.00 loops=1)
-                 Heap Fetches: 0
-                 Index Searches: 1
-                 Buffers: shared hit=99
- Planning:
-   Buffers: shared hit=398
- Planning Time: 0.540 ms
- JIT:
-   Functions: 33
-   Options: Inlining false, Optimization false, Expressions true, Deforming true
-   Timing: Generation 0.593 ms (Deform 0.141 ms), Inlining 0.000 ms, Optimization 0.264 ms, Emission 6.087 ms, Total 6.943 ms
- Execution Time: 42.798 ms
+```bash
+(
+  set -euo pipefail
+  plan_instance="datahub-plans-$$"
+  plan_image="pgvector/pgvector@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d"
+  docker run --rm -d --name "$plan_instance" -p 127.0.0.1::5432 \
+    -e POSTGRES_DB=datahub_plans -e POSTGRES_HOST_AUTH_METHOD=trust "$plan_image" >/dev/null
+  trap 'docker stop "$plan_instance" >/dev/null' EXIT
+  until docker exec "$plan_instance" pg_isready -qh 127.0.0.1 -U postgres -d datahub_plans; do sleep 1; done
+  endpoint=$(docker port "$plan_instance" 5432/tcp)
+  export DATABASE_URL="postgresql://postgres@${endpoint}/datahub_plans?sslmode=disable"
+  go run ./cmd/datahub migrate
+  go run ./cmd/datahub import --data ./data
+  psql -X -qw "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'VACUUM (ANALYZE)'
+  psql -X -qwAt "$DATABASE_URL" -f queries.sql >/dev/null
+  awk '
+    /^-- Query [1-5]b?\./ { number = $3; sub(/\.$/, "", number); pending = 1 }
+    pending && /^(SELECT|WITH) / {
+      print "\\echo Q" number
+      print "EXPLAIN (ANALYZE, BUFFERS)"
+      pending = 0
+    }
+    { print }
+  ' queries.sql | psql -X -qwAt "$DATABASE_URL"
+)
 ```
 
-**Пояснение.**
-- `Index Only Scan ix_records_version_split_cursor` по records: 50000 строк, `Heap Fetches: 0`
-  (version_id, split, id целиком в индексе — heap не читается), Buffers: 641.
-- `Hash Join` с dataset_versions (2 строки) по version_id — hash-сторона крошечная (9kB).
-- Проверка «есть аннотация» выполняется через `Index Only Scan ix_annotations_record_id`
-  (по 35360 строк, `Heap Fetches: 0`, по 99 буферов); в плане два таких SubPlan —
-  планировщик развёл decorrelating-варианты LATERAL/EXISTS и FILTER агрегации. Оба дешёвы:
-  индекс покрывающий, heap не читается.
-- `HashAggregate` в памяти (49kB, Batches: 1), финальный `quicksort` 6 строк (25kB).
-- JIT: 33 функции, 6.9 мс — заметный overhead для короткого запроса; для этого класса
-  агрегаций разумно понизить `jit_above_cost` (не делал — дефолтные настройки).
-- Planning Time: 0.540 ms; **Execution Time: 42.798 ms** (холодный прогон — 109.9 мс).
-  Buffers: shared hit=843.
-- Почему LATERAL EXISTS, а не LEFT JOIN annotations: у одной записи может быть две
-  аннотации (annotator_a + annotator_b — 360 таких записей), и LEFT JOIN продублировал бы
-  строки записей, раздув count(*) (на dev-БД — 50360 вместо 50000). EXISTS — один проб
-  индекса на запись, без fan-out.
+## Q1. Доля размеченных записей
 
----
+Из 50 000 записей у 35 000 есть хотя бы одна аннотация. Для `v1/train` это 22 399 из 31 964 (70,08 %). Составной индекс записей позволил прочитать обе версии без обращений к таблице (`Heap Fetches: 0`). Затем `GroupAggregate` сформировал шесть групп.
 
-## 2. Курсорная пагинация (queries.sql, запрос 4)
+В этом плане PostgreSQL вычислил `EXISTS` отдельно для числителя доли и для столбца количества. Два узла `Index Only Scan` по `ix_annotations_record_id` выполнили по 50 000 поисков. Этим объясняется высокий `shared hit` при небольшом результате. Каждая запись учитывается один раз, включая записи с несколькими аннотациями.
 
-### 2a. Keyset с фильтром split='train' — индексный путь
+<details>
+<summary>Полный план 1</summary>
 
 ```text
- Limit  (cost=12.66..73.17 rows=100 width=44) (actual time=0.015..0.074 rows=100.00 loops=1)
-   Buffers: shared hit=16
-   InitPlan 1
-     ->  Seq Scan on dataset_versions  (cost=0.00..12.25 rows=1 width=16) (actual time=0.003..0.003 rows=1.00 loops=1)
-           Filter: (version_key = 'v1'::text)
-           Rows Removed by Filter: 1
-           Buffers: shared hit=1
-   ->  Index Scan using ix_records_version_split_cursor on records  (cost=0.41..8470.80 rows=13999 width=44) (actual time=0.014..0.069 rows=100.00 loops=1)
-         Index Cond: ((version_id = (InitPlan 1).col1) AND (split = 'train'::text) AND (ROW(created_at, id) < ROW('2026-12-09 08:14:15.693568+00'::timestamp with time zone, '90002'::bigint)))
-         Index Searches: 1
-         Buffers: shared hit=16
- Planning:
-   Buffers: shared hit=18
- Planning Time: 0.070 ms
- Execution Time: 0.087 ms
+GroupAggregate  (cost=3388.47..438776.58 rows=6 width=56) (actual time=14.735..52.855 rows=6.00 loops=1)
+  Group Key: v.version_key, r.split
+  Buffers: shared hit=200652
+  ->  Incremental Sort  (cost=3388.47..7401.44 rows=50000 width=16) (actual time=11.327..14.600 rows=50000.00 loops=1)
+        Sort Key: v.version_key, r.split
+        Presorted Key: v.version_key
+        Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 27kB  Peak Memory: 27kB
+        Pre-sorted Groups: 2  Sort Method: quicksort  Average Memory: 3036kB  Peak Memory: 3036kB
+        Buffers: shared hit=650
+        ->  Nested Loop  (cost=0.54..3123.99 rows=50000 width=16) (actual time=3.788..9.482 rows=50000.00 loops=1)
+              Buffers: shared hit=647
+              ->  Index Scan using uq_dataset_versions_dataset_id_version_key on dataset_versions v  (cost=0.13..12.16 rows=2 width=19) (actual time=0.003..0.005 rows=2.00 loops=1)
+                    Index Cond: (dataset_id = 'c93743ee-a6a1-474b-b072-8db6dedd0368'::uuid)
+                    Index Searches: 1
+                    Buffers: shared hit=2
+              ->  Index Only Scan using ix_records_version_split_cursor on records r  (cost=0.41..1305.91 rows=25000 width=29) (actual time=0.018..1.836 rows=25000.00 loops=2)
+                    Index Cond: (version_id = v.id)
+                    Heap Fetches: 0
+                    Index Searches: 2
+                    Buffers: shared hit=645
+  SubPlan 1
+    ->  Index Only Scan using ix_annotations_record_id on annotations a  (cost=0.29..4.31 rows=1 width=0) (actual time=0.000..0.000 rows=0.70 loops=50000)
+          Index Cond: (record_id = r.id)
+          Heap Fetches: 0
+          Index Searches: 50000
+          Buffers: shared hit=100001
+  SubPlan 3
+    ->  Index Only Scan using ix_annotations_record_id on annotations a_1  (cost=0.29..4.31 rows=1 width=0) (actual time=0.000..0.000 rows=0.70 loops=50000)
+          Index Cond: (record_id = r.id)
+          Heap Fetches: 0
+          Index Searches: 50000
+          Buffers: shared hit=100001
+Planning:
+  Buffers: shared hit=370
+Planning Time: 0.369 ms
+JIT:
+  Functions: 17
+  Options: Inlining false, Optimization false, Expressions true, Deforming true
+  Timing: Generation 0.324 ms (Deform 0.067 ms), Inlining 0.000 ms, Optimization 0.149 ms, Emission 3.624 ms, Total 4.098 ms
+Execution Time: 60.445 ms
 ```
 
-- `Index Scan ix_records_version_split_cursor`; в `Index Cond` вошёл
-  `version_id = ... AND split = 'train' AND ROW(created_at, id) < ROW(курсор)` —
-  row-value comparison нативно поддерживается B-tree-индексом.
-- **Нет узла Sort**: индекс уже отдаёт строки в нужном порядке
-  (created_at DESC, id DESC) при фиксированных (version_id, split).
-- `Index Searches: 1`, Buffers: shared hit=16, **Execution Time: 0.087 ms** —
-  стоимость не зависит от глубины курсора: первая страница и трёхсотая равны.
+</details>
 
-### 2b. Keyset без фильтра split — последовательное сканирование
+## Q2. Канонические метки
+
+Для каждой записи вложенный запрос ищет аннотации по `record_id`, оставляет тип `label` и автора `annotator_a`, упорядочивает по `annotation_key` и берёт первую метку. Для 50 000 исходных записей индекс аннотаций использован 50 000 раз. До `HashAggregate` дошли 35 000 размеченных записей, результат содержит 36 комбинаций версии, split и класса. Самый частый класс в `v1/train` — `inference_latency`, 6 938 записей.
+
+<details>
+<summary>Полный план 2</summary>
 
 ```text
- Limit  (cost=5419.23..5419.48 rows=100 width=44) (actual time=16.527..16.533 rows=100.00 loops=1)
-   Buffers: shared hit=3869
-   InitPlan 1
-     ->  Seq Scan on dataset_versions  (cost=0.00..12.25 rows=1 width=16) (actual time=0.001..0.001 rows=1.00 loops=1)
-           Filter: (version_key = 'v1'::text)
-           Rows Removed by Filter: 1
-           Buffers: shared hit=1
-   ->  Sort  (cost=5406.98..5450.81 rows=17530 width=44) (actual time=16.526..16.529 rows=100.00 loops=1)
-         Sort Key: records.created_at DESC, records.id DESC
-         Sort Method: top-N heapsort  Memory: 39kB
-         Buffers: shared hit=3869
-         ->  Seq Scan on records  (cost=0.00..4737.00 rows=17530 width=44) (actual time=0.004..8.522 rows=39900.00 loops=1)
-               Filter: ((version_id = (InitPlan 1).col1) AND (ROW(created_at, id) < ROW('2026-12-09 08:14:15.693568+00'::timestamp with time zone, '90002'::bigint)))
-               Rows Removed by Filter: 10100
-               Buffers: shared hit=3863
- Planning Time: 0.034 ms
- Execution Time: 16.540 ms
+Sort  (cost=421112.99..421113.01 rows=6 width=48) (actual time=59.232..59.234 rows=36.00 loops=1)
+  Sort Key: v.version_key, r.split, (count(*)) DESC, canonical.label
+  Sort Method: quicksort  Memory: 26kB
+  Buffers: shared hit=135659
+  ->  HashAggregate  (cost=421112.86..421112.92 rows=6 width=48) (actual time=59.213..59.216 rows=36.00 loops=1)
+        Group Key: v.version_key, r.split, canonical.label
+        Batches: 1  Memory Usage: 40kB
+        Buffers: shared hit=135656
+        ->  Nested Loop  (cost=8.74..420612.86 rows=50000 width=40) (actual time=4.457..54.864 rows=35000.00 loops=1)
+              Buffers: shared hit=135656
+              ->  Nested Loop  (cost=0.41..3112.86 rows=50000 width=16) (actual time=4.438..9.398 rows=50000.00 loops=1)
+                    Buffers: shared hit=646
+                    ->  Seq Scan on dataset_versions v  (cost=0.00..1.02 rows=2 width=19) (actual time=4.427..4.429 rows=2.00 loops=1)
+                          Filter: (dataset_id = 'c93743ee-a6a1-474b-b072-8db6dedd0368'::uuid)
+                          Buffers: shared hit=1
+                    ->  Index Only Scan using ix_records_version_split_cursor on records r  (cost=0.41..1305.91 rows=25000 width=29) (actual time=0.004..1.396 rows=25000.00 loops=2)
+                          Index Cond: (version_id = v.id)
+                          Heap Fetches: 0
+                          Index Searches: 2
+                          Buffers: shared hit=645
+              ->  Subquery Scan on canonical  (cost=8.32..8.34 rows=1 width=32) (actual time=0.001..0.001 rows=0.70 loops=50000)
+                    Filter: (canonical.label IS NOT NULL)
+                    Buffers: shared hit=135010
+                    ->  Limit  (cost=8.32..8.33 rows=1 width=64) (actual time=0.001..0.001 rows=0.70 loops=50000)
+                          Buffers: shared hit=135010
+                          ->  Sort  (cost=8.32..8.33 rows=1 width=64) (actual time=0.001..0.001 rows=0.70 loops=50000)
+                                Sort Key: a.annotation_key
+                                Sort Method: quicksort  Memory: 25kB
+                                Buffers: shared hit=135010
+                                ->  Index Scan using ix_annotations_record_id on annotations a  (cost=0.29..8.31 rows=1 width=64) (actual time=0.000..0.000 rows=0.70 loops=50000)
+                                      Index Cond: (record_id = r.id)
+                                      Filter: ((annotator = 'annotator_a'::text) AND (annotation_type = 'label'::text))
+                                      Rows Removed by Filter: 0
+                                      Index Searches: 50000
+                                      Buffers: shared hit=135010
+Planning:
+  Buffers: shared hit=25
+Planning Time: 0.144 ms
+JIT:
+  Functions: 25
+  Options: Inlining false, Optimization false, Expressions true, Deforming true
+  Timing: Generation 0.322 ms (Deform 0.119 ms), Inlining 0.000 ms, Optimization 0.178 ms, Emission 4.263 ms, Total 4.764 ms
+Execution Time: 59.604 ms
 ```
 
-- Нет условия равенства по `split` → индекс не может обеспечить порядок: после префикса
-  version_id идёт колонка split, а колонки сортировки — после неё.
-- `Seq Scan records` (39900 строк после курсорного фильтра, `Rows Removed by Filter: 10100`)
-  + `top-N heapsort` (39kB). Buffers: shared hit=3869, **Execution Time: 16.540 ms**
-  (холодный прогон — ~125 мс).
+</details>
 
-### 2c. Глубокий OFFSET 39000 LIMIT 100 — сравнение «почему OFFSET плохо»
+## Q2b. Конфликтующие метки
+
+У 166 записей в `v1` и у 40 в `v2` нашлось несколько различных значений метки. Подзапрос по `ix_annotations_record_id` группирует значения каждой записи через `count(DISTINCT ...)` и пропускает дальше 206 записей. `GroupAggregate` считает их по версиям.
+
+<details>
+<summary>Полный план 2b</summary>
 
 ```text
- Limit  (cost=6387.96..6387.96 rows=1 width=44) (actual time=15.219..15.225 rows=100.00 loops=1)
-   Buffers: shared hit=3863
-   InitPlan 1
-     ->  Seq Scan on dataset_versions  (cost=0.00..12.25 rows=1 width=16) (actual time=0.002..0.002 rows=1.00 loops=1)
-           Filter: (version_key = 'v1'::text)
-           Rows Removed by Filter: 1
-           Buffers: shared hit=1
-   ->  Sort  (cost=6313.21..6375.71 rows=25000 width=44) (actual time=13.608..14.496 rows=39100.00 loops=1)
-         Sort Key: records.created_at DESC, records.id DESC
-         Sort Method: quicksort  Memory: 3837kB
-         Buffers: shared hit=3863
-         ->  Seq Scan on records  (cost=0.00..4487.00 rows=25000 width=44) (actual time=0.006..3.903 rows=40000.00 loops=1)
-               Filter: (version_id = (InitPlan 1).col1)
-               Rows Removed by Filter: 10000
-               Buffers: shared hit=3863
- Planning Time: 0.046 ms
- Execution Time: 15.422 ms
+GroupAggregate  (cost=0.54..419999.01 rows=2 width=11) (actual time=42.452..52.254 rows=2.00 loops=1)
+  Group Key: v.version_key
+  Buffers: shared hit=135657
+  ->  Nested Loop  (cost=0.54..419915.65 rows=16667 width=3) (actual time=3.428..52.219 rows=206.00 loops=1)
+        Buffers: shared hit=135657
+        ->  Index Scan using uq_dataset_versions_dataset_id_version_key on dataset_versions v  (cost=0.13..12.16 rows=2 width=19) (actual time=0.002..0.003 rows=2.00 loops=1)
+              Index Cond: (dataset_id = 'c93743ee-a6a1-474b-b072-8db6dedd0368'::uuid)
+              Index Searches: 1
+              Buffers: shared hit=2
+        ->  Index Only Scan using ix_records_version_split_cursor on records r  (cost=0.41..209868.41 rows=8333 width=16) (actual time=0.237..24.592 rows=103.00 loops=2)
+              Index Cond: (version_id = v.id)
+              Filter: ((SubPlan 1) > 1)
+              Rows Removed by Filter: 24897
+              Heap Fetches: 0
+              Index Searches: 2
+              Buffers: shared hit=135655
+              SubPlan 1
+                ->  Aggregate  (cost=8.33..8.34 rows=1 width=8) (actual time=0.001..0.001 rows=1.00 loops=50000)
+                      Buffers: shared hit=135010
+                      ->  Sort  (cost=8.32..8.32 rows=1 width=31) (actual time=0.001..0.001 rows=0.71 loops=50000)
+                            Sort Key: ((a.value ->> 'label'::text))
+                            Sort Method: quicksort  Memory: 25kB
+                            Buffers: shared hit=135010
+                            ->  Index Scan using ix_annotations_record_id on annotations a  (cost=0.29..8.31 rows=1 width=31) (actual time=0.000..0.000 rows=0.71 loops=50000)
+                                  Index Cond: (record_id = r.id)
+                                  Filter: (annotation_type = 'label'::text)
+                                  Index Searches: 50000
+                                  Buffers: shared hit=135010
+Planning:
+  Buffers: shared hit=12
+Planning Time: 0.114 ms
+JIT:
+  Functions: 20
+  Options: Inlining false, Optimization false, Expressions true, Deforming true
+  Timing: Generation 0.274 ms (Deform 0.083 ms), Inlining 0.000 ms, Optimization 0.168 ms, Emission 2.867 ms, Total 3.309 ms
+Execution Time: 52.576 ms
 ```
 
-- `Seq Scan` 40000 строк (v1) + **полная** сортировка `quicksort` (Memory: 3837kB —
-  не top-N: OFFSET вынуждает материализовать всё отсортированное множество), затем
-  пропуск 39000 строк и выдача 100 (`Sort` actual rows=39100 — Limit выбрал ровно
-  столько и остановился).
-- **Execution Time: 15.422 ms** (по прогонам 15–84 мс в зависимости от состояния кэша),
-  Buffers: shared hit=3863.
+</details>
 
-### Выводы по пагинации
+## Q3. Изменения между версиями
 
-| Вариант | План | Buffers | Время (тёплый) |
-|---|---|---|---|
-| keyset + split='train' | Index Scan, без сортировки | 16 | 0.087 ms |
-| keyset, без split | Seq Scan + top-N heapsort | 3869 | 16.5 ms |
-| OFFSET 39000, без split | Seq Scan + quicksort 3.8MB | 3863 | 15.4 ms |
+По общему `external_key` обнаружены 10 000 изменённых записей, ещё 30 000 ключей `v1` отсутствуют в `v2`. Число новых и неизменённых записей равно нулю. Последовательные сканирования выделили 40 000 и 10 000 строк версий. Для проверки присутствия ключей план построил хешированные подзапросы, для сравнения содержимого — два `Hash Join`.
 
-- **Стоимость OFFSET растёт линейно с номером страницы**: к последней странице
-  (39000/40000) это уже полный скан + полная сортировка множества; стоимость первой и
-  последней страницы одинакова. Keyset с индексом — O(LIMIT) вне зависимости от глубины
-  (0.087 ms — план 2a).
-- **OFFSET нестабилен при конкурентной записи**: вставленные/удалённые до курсора строки
-  сдвигают окно — между страницами появляются дубликаты и пропуски. Keyset по
-  (created_at, id) стабилен: курсор — абсолютная позиция в порядке.
-- Почему в 2b/2c нет индекса: составной индекс начинается с (version_id, split, ...) —
-  без равенства по split ORDER BY created_at DESC, id DESC им не обслуживается.
-  Отдельный (version_id, created_at DESC, id DESC) это исправил бы, но число индексов
-  удерживается минимальным (write amplification); Seq Scan + top-N на 40k строк
-  приемлем (16 мс), при миллионах строк содержание такого индекса уже оправдано.
+Для сравнения содержимого обе версии приводят SHA-256 к нижнему регистру. При `work_mem = 4 MB` материализация `v1` использовала диск. Временные файлы дали 1 260 прочитанных и 420 записанных блоков. Оба хеш-соединения уместились в памяти (`Batches: 1`). Страницы самих таблиц и индексов PostgreSQL нашёл в буферном кэше.
 
----
-
-## 3. Векторный поиск Top-K cosine (queries.sql, запрос 5)
-
-### 3a. Точный поиск с фильтрами v1+train (Q5a)
+<details>
+<summary>Полный план 3</summary>
 
 ```text
- Limit  (cost=4724.04..4724.07 rows=10 width=40) (actual time=26.663..26.665 rows=10.00 loops=1)
-   Buffers: shared hit=74191
-   ->  Sort  (cost=4724.04..4724.15 rows=44 width=40) (actual time=26.663..26.665 rows=10.00 loops=1)
-         Sort Key: ((e.embedding <=> embeddings.embedding))
-         Sort Method: top-N heapsort  Memory: 26kB
-         Buffers: shared hit=74191
-         ->  Nested Loop  (cost=12.83..4723.09 rows=44 width=40) (actual time=0.023..25.892 rows=6394.00 loops=1)
-               Buffers: shared hit=74188
-               ->  Limit  (cost=0.29..0.51 rows=1 width=1552) (actual time=0.009..0.010 rows=1.00 loops=1)
-                     Buffers: shared hit=3
-                     ->  Index Scan using pk_embeddings on embeddings  (cost=0.29..2273.28 rows=10000 width=1552) (actual time=0.009..0.009 rows=1.00 loops=1)
-                           Index Searches: 1
-                           Buffers: shared hit=3
-               ->  Nested Loop  (cost=12.55..4721.80 rows=44 width=1568) (actual time=0.012..24.113 rows=6394.00 loops=1)
-                     Buffers: shared hit=74185
-                     ->  Hash Join  (cost=12.26..4606.54 rows=222 width=24) (actual time=0.008..7.460 rows=31964.00 loops=1)
-                           Hash Cond: (r.version_id = v.id)
-                           Buffers: shared hit=3863
-                           ->  Seq Scan on records r  (cost=0.00..4487.00 rows=39928 width=40) (actual time=0.002..4.523 rows=40068.00 loops=1)
-                                 Filter: (split = 'train'::text)
-                                 Rows Removed by Filter: 9932
-                                 Buffers: shared hit=3862
-                           ->  Hash  (cost=12.25..12.25 rows=1 width=16) (actual time=0.003..0.003 rows=1.00 loops=1)
-                                 Buckets: 1024  Batches: 1  Memory Usage: 9kB
-                                 Buffers: shared hit=1
-                                 ->  Seq Scan on dataset_versions v  (cost=0.00..12.25 rows=1 width=16) (actual time=0.001..0.002 rows=1.00 loops=1)
-                                       Filter: (version_key = 'v1'::text)
-                                       Rows Removed by Filter: 1
-                                       Buffers: shared hit=1
-                     ->  Index Scan using uq_embeddings_record_id_embedding_model on embeddings e  (cost=0.29..0.51 rows=1 width=1552) (actual time=0.000..0.000 rows=0.20 loops=31964)
-                           Index Cond: (record_id = r.id)
-                           Index Searches: 31964
-                           Buffers: shared hit=70322
- Planning:
-   Buffers: shared hit=104
- Planning Time: 0.451 ms
- Execution Time: 26.690 ms
+Result  (cost=15072.86..15072.87 rows=1 width=32) (actual time=67.905..67.910 rows=1.00 loops=1)
+  Buffers: shared hit=7796, temp read=1260 written=420
+  CTE v1
+    ->  Seq Scan on records  (cost=1.03..4648.03 rows=25000 width=43) (actual time=0.010..27.374 rows=40000.00 loops=1)
+          Filter: (version_id = (InitPlan 1).col1)
+          Rows Removed by Filter: 10000
+          Buffers: shared hit=3898
+          InitPlan 1
+            ->  Seq Scan on dataset_versions  (cost=0.00..1.03 rows=1 width=16) (actual time=0.003..0.004 rows=1.00 loops=1)
+                  Filter: ((dataset_id = '11e491f7-7027-458e-8fa4-564715dd6712'::uuid) AND (version_key = 'v1'::text))
+                  Rows Removed by Filter: 1
+                  Buffers: shared hit=1
+  CTE v2
+    ->  Seq Scan on records records_1  (cost=1.03..4648.03 rows=25000 width=43) (actual time=0.273..9.430 rows=10000.00 loops=1)
+          Filter: (version_id = (InitPlan 3).col1)
+          Rows Removed by Filter: 40000
+          Buffers: shared hit=3898
+          InitPlan 3
+            ->  Seq Scan on dataset_versions dataset_versions_1  (cost=0.00..1.03 rows=1 width=16) (actual time=0.006..0.007 rows=1.00 loops=1)
+                  Filter: ((dataset_id = '11e491f7-7027-458e-8fa4-564715dd6712'::uuid) AND (version_key = 'v2'::text))
+                  Rows Removed by Filter: 1
+                  Buffers: shared hit=1
+  InitPlan 6
+    ->  Aggregate  (cost=1156.25..1156.26 rows=1 width=8) (actual time=50.977..50.978 rows=1.00 loops=1)
+          Buffers: shared hit=7796, temp written=419
+          ->  CTE Scan on v2  (cost=562.50..1125.00 rows=12500 width=0) (actual time=50.975..50.976 rows=0.00 loops=1)
+                Filter: (NOT (ANY (external_key = (hashed SubPlan 5).col1)))
+                Rows Removed by Filter: 10000
+                Storage: Memory  Maximum Storage: 1144kB
+                Buffers: shared hit=7796, temp written=419
+                SubPlan 5
+                  ->  CTE Scan on v1  (cost=0.00..500.00 rows=25000 width=32) (actual time=0.011..34.083 rows=40000.00 loops=1)
+                        Storage: Disk  Maximum Storage: 4096kB
+                        Buffers: shared hit=3898, temp written=419
+  InitPlan 8
+    ->  Aggregate  (cost=1156.25..1156.26 rows=1 width=8) (actual time=5.502..5.503 rows=1.00 loops=1)
+          Buffers: temp read=420 written=1
+          ->  CTE Scan on v1 v1_1  (cost=562.50..1125.00 rows=12500 width=0) (actual time=2.056..4.789 rows=30000.00 loops=1)
+                Filter: (NOT (ANY (external_key = (hashed SubPlan 7).col1)))
+                Rows Removed by Filter: 10000
+                Storage: Disk  Maximum Storage: 4096kB
+                Buffers: temp read=420 written=1
+                SubPlan 7
+                  ->  CTE Scan on v2 v2_1  (cost=0.00..500.00 rows=25000 width=32) (actual time=0.000..0.342 rows=10000.00 loops=1)
+                        Storage: Memory  Maximum Storage: 1144kB
+  InitPlan 9
+    ->  Aggregate  (cost=1899.70..1899.71 rows=1 width=8) (actual time=5.690..5.691 rows=1.00 loops=1)
+          Buffers: temp read=420
+          ->  Hash Join  (cost=812.50..1817.80 rows=32760 width=0) (actual time=1.123..5.416 rows=10000.00 loops=1)
+                Hash Cond: (v1_2.external_key = v2_2.external_key)
+                Join Filter: (v1_2.content_hash <> v2_2.content_hash)
+                Buffers: temp read=420
+                ->  CTE Scan on v1 v1_2  (cost=0.00..500.00 rows=25000 width=64) (actual time=0.001..1.848 rows=40000.00 loops=1)
+                      Storage: Disk  Maximum Storage: 4096kB
+                      Buffers: temp read=420
+                ->  Hash  (cost=500.00..500.00 rows=25000 width=64) (actual time=1.046..1.047 rows=10000.00 loops=1)
+                      Buckets: 32768  Batches: 1  Memory Usage: 1311kB
+                      ->  CTE Scan on v2 v2_2  (cost=0.00..500.00 rows=25000 width=64) (actual time=0.001..0.321 rows=10000.00 loops=1)
+                            Storage: Memory  Maximum Storage: 1144kB
+  InitPlan 10
+    ->  Aggregate  (cost=1564.56..1564.57 rows=1 width=8) (actual time=5.727..5.727 rows=1.00 loops=1)
+          Buffers: temp read=420
+          ->  Hash Join  (cost=875.00..1564.15 rows=165 width=0) (actual time=5.726..5.726 rows=0.00 loops=1)
+                Hash Cond: ((v1_3.external_key = v2_3.external_key) AND (v1_3.content_hash = v2_3.content_hash))
+                Buffers: temp read=420
+                ->  CTE Scan on v1 v1_3  (cost=0.00..500.00 rows=25000 width=64) (actual time=0.001..1.565 rows=40000.00 loops=1)
+                      Storage: Disk  Maximum Storage: 4096kB
+                      Buffers: temp read=420
+                ->  Hash  (cost=500.00..500.00 rows=25000 width=64) (actual time=1.431..1.431 rows=10000.00 loops=1)
+                      Buckets: 32768  Batches: 1  Memory Usage: 1311kB
+                      ->  CTE Scan on v2 v2_3  (cost=0.00..500.00 rows=25000 width=64) (actual time=0.000..0.325 rows=10000.00 loops=1)
+                            Storage: Memory  Maximum Storage: 1144kB
+Planning:
+  Buffers: shared hit=300
+Planning Time: 0.777 ms
+Execution Time: 68.641 ms
 ```
 
-- План: `Limit` → `top-N heapsort` (26kB) → `Nested Loop`:
-  - внешняя часть — `Hash Join`: `Seq Scan records` (Filter `split='train'`: 40068 строк
-    по всем версиям, `Rows Removed by Filter: 9932`) + dataset_versions (v1)
-    → 31964 записи;
-  - внутренняя — `Index Scan uq_embeddings_record_id_embedding_model`
-    (`Index Searches: 31964`, Buffers: 70322) — эмбеддинг нашёлся у 6394 из 31964
-    записей (эмбеддинги есть только у 10000 из 50000 записей).
-- **HNSW не используется**: при selektivном фильтре (v1+train ≈ 64% таблицы) ANN
-  с пост-фильтром не гарантирует ровно K ответов после фильтрации, а планировщик
-  считает точный поиск предсказуемее. Большинство Buffers (70322 из 74191) — от
-  31964 проб в embeddings.
-- Planning Time: 0.451 ms; **Execution Time: 26.690 ms** (холодный прогон — 169.4 мс),
-  Buffers: shared hit=74191.
+</details>
 
-### 3b. ANN без фильтров — форма со скалярным подзапросом (HNSW)
+## Q4. Две страницы по курсору
+
+Обе страницы вычисляются в одном снимке данных. Каждая вернула по 100 строк, среди 200 идентификаторов повторов нет. Последняя запись первой страницы — `EV-0039900` (ID 39901), следующая — `EV-0039899` (ID 39900). У них одинаковый `created_at`. Строгая граница по паре `(created_at, id)` сохраняет порядок внутри пакета с общей меткой времени.
+
+Для первой страницы сервер прочёл 40 000 записей `v1` последовательным сканированием и выбрал 100 через `top-N heapsort`. Курсор второй страницы попал в условие `Bitmap Index Scan` по `ix_records_version_split_cursor`. Индекс вернул 39 900 позиций, последовали `Bitmap Heap Scan` и ещё одна сортировка. В этом запросе split свободен. В индексе `(version_id, split, created_at DESC, id DESC)` разные split образуют отдельные диапазоны, поэтому выбранный план сортирует результат по общему времени. При фиксированном split индекс может отдать записи в требуемом порядке. Глубокий `OFFSET` требует пропустить все предшествующие строки. Курсор задаёт границу по значениям ключа.
+
+<details>
+<summary>Полный план 4</summary>
 
 ```text
- Limit  (cost=552.11..569.81 rows=10 width=24) (actual time=0.402..0.407 rows=10.00 loops=1)
-   Buffers: shared hit=991
-   InitPlan 1
-     ->  Limit  (cost=0.29..0.51 rows=1 width=1552) (actual time=0.007..0.007 rows=1.00 loops=1)
-           Buffers: shared hit=3
-           ->  Index Scan using pk_embeddings on embeddings  (cost=0.29..2273.28 rows=10000 width=1552) (actual time=0.006..0.006 rows=1.00 loops=1)
-                 Index Searches: 1
-                 Buffers: shared hit=3
-   InitPlan 2
-     ->  Limit  (cost=0.29..0.51 rows=1 width=1552) (actual time=0.005..0.005 rows=1.00 loops=1)
-           Buffers: shared hit=3
-           ->  Index Scan using pk_embeddings on embeddings embeddings_1  (cost=0.29..2273.28 rows=10000 width=1552) (actual time=0.005..0.005 rows=1.00 loops=1)
-                 Index Searches: 1
-                 Buffers: shared hit=3
-   ->  Index Scan using ix_embeddings_embedding_hnsw on embeddings e  (cost=551.08..18254.00 rows=10000 width=24) (actual time=0.401..0.406 rows=10.00 loops=1)
-         Order By: (embedding <=> (InitPlan 2).col1)
-         Index Searches: 1
-         Buffers: shared hit=991
- Planning:
-   Buffers: shared hit=1
- Planning Time: 0.057 ms
- Execution Time: 0.428 ms
+Sort  (cost=10357.57..10358.07 rows=200 width=82) (actual time=26.633..26.639 rows=200.00 loops=1)
+  Sort Key: (1), first_page.created_at DESC, first_page.id DESC
+  Sort Method: quicksort  Memory: 39kB
+  Buffers: shared hit=7491
+  CTE version
+    ->  Seq Scan on dataset_versions  (cost=0.00..1.03 rows=1 width=16) (actual time=0.002..0.002 rows=1.00 loops=1)
+          Filter: ((dataset_id = 'c93743ee-a6a1-474b-b072-8db6dedd0368'::uuid) AND (version_key = 'v1'::text))
+          Rows Removed by Filter: 1
+          Buffers: shared hit=1
+  CTE first_page
+    ->  Limit  (cost=5477.50..5477.75 rows=100 width=44) (actual time=13.756..13.762 rows=100.00 loops=1)
+          Buffers: shared hit=3898
+          InitPlan 2
+            ->  CTE Scan on version  (cost=0.00..0.02 rows=1 width=16) (actual time=0.002..0.002 rows=1.00 loops=1)
+                  Storage: Memory  Maximum Storage: 17kB
+                  Buffers: shared hit=1
+          ->  Sort  (cost=5477.48..5539.98 rows=25000 width=44) (actual time=13.755..13.757 rows=100.00 loops=1)
+                Sort Key: records_1.created_at DESC, records_1.id DESC
+                Sort Method: top-N heapsort  Memory: 39kB
+                Buffers: shared hit=3898
+                ->  Seq Scan on records records_1  (cost=0.00..4522.00 rows=25000 width=44) (actual time=0.005..6.428 rows=40000.00 loops=1)
+                      Filter: (version_id = (InitPlan 2).col1)
+                      Rows Removed by Filter: 10000
+                      Buffers: shared hit=3898
+  ->  Append  (cost=0.00..4871.14 rows=200 width=82) (actual time=13.759..26.609 rows=200.00 loops=1)
+        Buffers: shared hit=7485
+        ->  CTE Scan on first_page  (cost=0.00..2.00 rows=100 width=116) (actual time=13.758..13.771 rows=100.00 loops=1)
+              Storage: Memory  Maximum Storage: 24kB
+              Buffers: shared hit=3898
+        ->  Subquery Scan on next_page  (cost=4866.89..4868.14 rows=100 width=48) (actual time=12.819..12.831 rows=100.00 loops=1)
+              Buffers: shared hit=3587
+              ->  Limit  (cost=4866.89..4867.14 rows=100 width=44) (actual time=12.818..12.825 rows=100.00 loops=1)
+                    Buffers: shared hit=3587
+                    InitPlan 4
+                      ->  CTE Scan on version version_1  (cost=0.00..0.02 rows=1 width=16) (actual time=0.001..0.001 rows=1.00 loops=1)
+                            Storage: Memory  Maximum Storage: 17kB
+                    InitPlan 5
+                      ->  Limit  (cost=2.50..2.50 rows=1 width=16) (actual time=0.010..0.010 rows=1.00 loops=1)
+                            ->  Sort  (cost=2.50..2.75 rows=100 width=16) (actual time=0.010..0.010 rows=1.00 loops=1)
+                                  Sort Key: first_page_1.created_at, first_page_1.id
+                                  Sort Method: top-N heapsort  Memory: 25kB
+                                  ->  CTE Scan on first_page first_page_1  (cost=0.00..2.00 rows=100 width=16) (actual time=0.000..0.004 rows=100.00 loops=1)
+                                        Storage: Memory  Maximum Storage: 24kB
+                    ->  Sort  (cost=4864.37..4885.20 rows=8333 width=44) (actual time=12.817..12.820 rows=100.00 loops=1)
+                          Sort Key: records.created_at DESC, records.id DESC
+                          Sort Method: top-N heapsort  Memory: 39kB
+                          Buffers: shared hit=3587
+                          ->  Bitmap Heap Scan on records  (cost=503.06..4545.89 rows=8333 width=44) (actual time=1.379..5.589 rows=39900.00 loops=1)
+                                Recheck Cond: ((version_id = (InitPlan 4).col1) AND (ROW(created_at, id) < ROW((InitPlan 5).col1, (InitPlan 5).col2)))
+                                Heap Blocks: exact=3070
+                                Buffers: shared hit=3587
+                                ->  Bitmap Index Scan on ix_records_version_split_cursor  (cost=0.00..500.98 rows=8333 width=0) (actual time=1.172..1.172 rows=39900.00 loops=1)
+                                      Index Cond: ((version_id = (InitPlan 4).col1) AND (ROW(created_at, id) < ROW((InitPlan 5).col1, (InitPlan 5).col2)))
+                                      Index Searches: 1
+                                      Buffers: shared hit=517
+Planning:
+  Buffers: shared hit=22
+Planning Time: 0.113 ms
+Execution Time: 26.665 ms
 ```
 
-- `InitPlan 1/2` — вектор запроса (первый эмбеддинг по id): pk_embeddings, 1 строка,
-  по 3 буфера.
-- `Index Scan ix_embeddings_embedding_hnsw`, `Order By: (embedding <=> (InitPlan 2).col1)`,
-  `Index Searches: 1`, Buffers: shared hit=991 — обход графа, а не полный скан.
-- Planning Time: 0.057 ms; **Execution Time: 0.428 ms** (холодный прогон — ~5.9 мс).
+</details>
 
-**Деталь pgvector (форма запроса решает).** Тот же top-10 в форме CTE+JOIN
-(`JOIN q ON TRUE` вместо скалярного подзапроса) HNSW не активирует — выражение
-расстояния зависит от join-колонки и не выталкивается в индекс:
+## Q5. Точный и приближённый поиск
+
+Обе ветки используют один вектор запроса из `mlops_incidents/v1/train` и одну модель. В точной ветке `Seq Scan` нашёл 31 964 записи версии и split, а `Hash Join` со строками модели дал 6 394 эмбеддинга. Запрос исключает векторы с неопределённым расстоянием до себя или до запроса. Для выбора десяти ближайших сервер применил `top-N heapsort`. Узел `exact_top` завершился за 18,582 мс, `shared hit = 5904`.
+
+Во второй ветке PostgreSQL выбрал `Index Scan using ix_embeddings_embedding_hnsw`. Сканирование графа передало 12 кандидатов, соединение по первичному ключу записей проверило версию и split и вернуло десять подходящих. Узел `ann_top` завершился за 0,841 мс, `shared hit = 1027`. Это времена двух частей одного запроса. Для редких сочетаний версии и split HNSW может исчерпать бюджет обхода раньше, чем найдёт K совпадений. Здесь установлен `hnsw.max_scan_tuples = 20000`.
+
+Для этого вектора совпали идентификаторы, значения similarity и порядок всех десяти записей. Recall@10 равен 1,0 для одного запроса. Значения для серии запросов на корпусе 100 000 векторов приведены отдельно. [BENCH.md](BENCH.md)
+
+| Место | external_key в обеих ветках | Cosine similarity |
+|---:|---|---:|
+| 1 | `EV-0000004` | 1 |
+| 2 | `EV-0036914` | 0.9629016805559902 |
+| 3 | `EV-0026689` | 0.9617324758092312 |
+| 4 | `EV-0000724` | 0.9611029957738927 |
+| 5 | `EV-0012974` | 0.9610383200954895 |
+| 6 | `EV-0003604` | 0.9608547377841101 |
+| 7 | `EV-0019674` | 0.9606080961046228 |
+| 8 | `EV-0035694` | 0.9605450320406272 |
+| 9 | `EV-0002974` | 0.9604005503773858 |
+| 10 | `EV-0024079` | 0.9602211690080863 |
+
+<details>
+<summary>Полный план 5</summary>
 
 ```text
- Limit  (cost=2491.62..2491.64 rows=10 width=24) (actual time=4.782..4.783 rows=10.00 loops=1)
-   Buffers: shared hit=2003
-   ->  Sort  (cost=2491.62..2516.62 rows=10000 width=24) (actual time=4.782..4.782 rows=10.00 loops=1)
-         Sort Key: ((e.embedding <=> embeddings.embedding))
-         Sort Method: top-N heapsort  Memory: 26kB
-         Buffers: shared hit=2003
-         ->  Nested Loop  (cost=0.29..2275.52 rows=10000 width=24) (actual time=0.006..4.210 rows=10000.00 loops=1)
-               Buffers: shared hit=2003
-               ->  Limit  (cost=0.29..0.51 rows=1 width=1552) (actual time=0.004..0.005 rows=1.00 loops=1)
-                     Buffers: shared hit=3
-                     ->  Index Scan using pk_embeddings on embeddings  (cost=0.29..2273.28 rows=10000 width=1552) (actual time=0.004..0.004 rows=1.00 loops=1)
-                           Index Searches: 1
-                           Buffers: shared hit=3
-               ->  Seq Scan on embeddings e  (cost=0.00..2100.00 rows=10000 width=1552) (actual time=0.001..1.507 rows=10000.00 loops=1)
-                     Buffers: shared hit=2000
- Planning Time: 0.032 ms
- Execution Time: 4.790 ms
+Sort  (cost=7975.71..7975.76 rows=20 width=88) (actual time=19.443..19.451 rows=20.00 loops=1)
+  Sort Key: ('exact'::text) DESC, (('1'::double precision - exact_top.distance)) DESC, exact_top.id
+  Sort Method: quicksort  Memory: 26kB
+  Buffers: shared hit=6937
+  CTE version
+    ->  Seq Scan on dataset_versions  (cost=0.00..1.03 rows=1 width=16) (actual time=0.005..0.005 rows=1.00 loops=1)
+          Filter: ((dataset_id = '11e491f7-7027-458e-8fa4-564715dd6712'::uuid) AND (version_key = 'v1'::text))
+          Rows Removed by Filter: 1
+          Buffers: shared hit=1
+  CTE reference
+    ->  Limit  (cost=0.59..6.01 rows=1 width=1571) (actual time=0.022..0.023 rows=1.00 loops=1)
+          Buffers: shared hit=7
+          InitPlan 2
+            ->  CTE Scan on version  (cost=0.00..0.02 rows=1 width=16) (actual time=0.005..0.006 rows=1.00 loops=1)
+                  Storage: Memory  Maximum Storage: 17kB
+                  Buffers: shared hit=1
+          ->  Nested Loop  (cost=0.57..21576.66 rows=3983 width=1571) (actual time=0.022..0.023 rows=1.00 loops=1)
+                Buffers: shared hit=7
+                ->  Index Scan using pk_embeddings on embeddings e_1  (cost=0.29..2323.28 rows=9950 width=1579) (actual time=0.012..0.012 rows=1.00 loops=1)
+                      Filter: ((embedding <=> embedding) <> 'NaN'::double precision)
+                      Index Searches: 1
+                      Buffers: shared hit=3
+                ->  Index Scan using pk_records on records r_1  (cost=0.29..1.94 rows=1 width=8) (actual time=0.009..0.009 rows=1.00 loops=1)
+                      Index Cond: (id = e_1.record_id)
+                      Filter: ((version_id = (InitPlan 2).col1) AND (split = 'train'::text))
+                      Index Searches: 1
+                      Buffers: shared hit=4
+  CTE exact_distances
+    ->  Hash Join  (cost=4897.26..7158.15 rows=3963 width=32) (actual time=11.023..17.549 rows=6394.00 loops=1)
+          Hash Cond: (e_2.record_id = r_2.id)
+          Buffers: shared hit=5904
+          InitPlan 4
+            ->  CTE Scan on reference  (cost=0.00..0.02 rows=1 width=32) (actual time=0.001..0.001 rows=1.00 loops=1)
+                  Storage: Memory  Maximum Storage: 18kB
+          InitPlan 5
+            ->  CTE Scan on version version_1  (cost=0.00..0.02 rows=1 width=16) (actual time=0.000..0.000 rows=1.00 loops=1)
+                  Storage: Memory  Maximum Storage: 17kB
+          InitPlan 6
+            ->  CTE Scan on reference reference_1  (cost=0.00..0.02 rows=1 width=32) (actual time=0.026..0.026 rows=1.00 loops=1)
+                  Storage: Memory  Maximum Storage: 18kB
+                  Buffers: shared hit=7
+          InitPlan 7
+            ->  CTE Scan on reference reference_2  (cost=0.00..0.02 rows=1 width=32) (actual time=0.000..0.000 rows=1.00 loops=1)
+                  Storage: Memory  Maximum Storage: 18kB
+          ->  Seq Scan on embeddings e_2  (cost=0.00..2225.00 rows=9900 width=1552) (actual time=0.033..4.478 rows=10000.00 loops=1)
+                Filter: ((embedding_model = (InitPlan 6).col1) AND ((embedding <=> embedding) <> 'NaN'::double precision) AND ((embedding <=> (InitPlan 7).col1) <> 'NaN'::double precision))
+                Buffers: shared hit=2007
+          ->  Hash  (cost=4647.00..4647.00 rows=20014 width=24) (actual time=10.918..10.918 rows=31964.00 loops=1)
+                Buckets: 32768  Batches: 1  Memory Usage: 2036kB
+                Buffers: shared hit=3897
+                ->  Seq Scan on records r_2  (cost=0.00..4647.00 rows=20014 width=24) (actual time=0.003..8.108 rows=31964.00 loops=1)
+                      Filter: ((version_id = (InitPlan 5).col1) AND (split = 'train'::text))
+                      Rows Removed by Filter: 18036
+                      Buffers: shared hit=3897
+  ->  Append  (cost=164.90..810.09 rows=20 width=88) (actual time=18.580..19.426 rows=20.00 loops=1)
+        Buffers: shared hit=6931
+        ->  Subquery Scan on exact_top  (cost=164.90..165.05 rows=10 width=112) (actual time=18.579..18.582 rows=10.00 loops=1)
+              Buffers: shared hit=5904
+              ->  Limit  (cost=164.90..164.92 rows=10 width=80) (actual time=18.578..18.579 rows=10.00 loops=1)
+                    Buffers: shared hit=5904
+                    ->  Sort  (cost=164.90..174.81 rows=3963 width=80) (actual time=18.577..18.577 rows=10.00 loops=1)
+                          Sort Key: exact_distances.distance, exact_distances.id
+                          Sort Method: top-N heapsort  Memory: 26kB
+                          Buffers: shared hit=5904
+                          ->  CTE Scan on exact_distances  (cost=0.00..79.26 rows=3963 width=80) (actual time=11.025..18.318 rows=6394.00 loops=1)
+                                Storage: Memory  Maximum Storage: 464kB
+                                Buffers: shared hit=5904
+        ->  Subquery Scan on ann_top  (cost=551.45..644.94 rows=10 width=64) (actual time=0.799..0.841 rows=10.00 loops=1)
+              Buffers: shared hit=1027
+              ->  Limit  (cost=551.45..644.82 rows=10 width=32) (actual time=0.798..0.840 rows=10.00 loops=1)
+                    Buffers: shared hit=1027
+                    InitPlan 9
+                      ->  CTE Scan on reference reference_3  (cost=0.00..0.02 rows=1 width=32) (actual time=0.001..0.001 rows=1.00 loops=1)
+                            Storage: Memory  Maximum Storage: 18kB
+                    InitPlan 10
+                      ->  CTE Scan on version version_2  (cost=0.00..0.02 rows=1 width=16) (actual time=0.001..0.001 rows=1.00 loops=1)
+                            Storage: Memory  Maximum Storage: 17kB
+                    InitPlan 11
+                      ->  CTE Scan on reference reference_4  (cost=0.00..0.02 rows=1 width=32) (actual time=0.001..0.001 rows=1.00 loops=1)
+                            Storage: Memory  Maximum Storage: 18kB
+                    InitPlan 12
+                      ->  CTE Scan on reference reference_5  (cost=0.00..0.02 rows=1 width=32) (actual time=0.000..0.001 rows=1.00 loops=1)
+                            Storage: Memory  Maximum Storage: 18kB
+                    ->  Nested Loop  (cost=551.37..37551.66 rows=3963 width=32) (actual time=0.797..0.837 rows=10.00 loops=1)
+                          Buffers: shared hit=1027
+                          ->  Index Scan using ix_embeddings_embedding_hnsw on embeddings e  (cost=551.08..18304.00 rows=9900 width=1552) (actual time=0.787..0.796 rows=12.00 loops=1)
+                                Order By: (embedding <=> (InitPlan 9).col1)
+                                Filter: ((embedding_model = (InitPlan 11).col1) AND ((embedding <=> embedding) <> 'NaN'::double precision) AND ((embedding <=> (InitPlan 12).col1) <> 'NaN'::double precision))
+                                Index Searches: 1
+                                Buffers: shared hit=991
+                          ->  Index Scan using pk_records on records r  (cost=0.29..1.94 rows=1 width=24) (actual time=0.003..0.003 rows=0.83 loops=12)
+                                Index Cond: (id = e.record_id)
+                                Filter: ((version_id = (InitPlan 10).col1) AND (split = 'train'::text))
+                                Rows Removed by Filter: 0
+                                Index Searches: 12
+                                Buffers: shared hit=36
+Planning:
+  Buffers: shared hit=353
+Planning Time: 0.927 ms
+Execution Time: 19.609 ms
 ```
 
-— `Seq Scan` по embeddings (10000 строк) + top-N heapsort, Execution Time 4.790 ms.
-Для активации HNSW расстояние в ORDER BY должно быть вычислимо до скана: скалярный
-подзапрос или bind-параметр. API `POST /search/similar` передаёт вектор как `$1::vector`
-(handlers.go) — расстояние есть константа, индекс доступен планировщику так же, как
-в 3b; фактический выбор плана зависит от селективности фильтров (при сильном фильтре,
-как в 3a, планировщик выберет точный поиск).
-
-**Сравнение сортировки (3a vs 3b).** Top-1 совпадает — similarity 1 (сам вектор
-запроса, запись 50106 / EV-0000004 / v1 / train). Далее порядок по similarity
-совпадает; ANN top-10 без фильтров — это точный top-10 плюс запись 98796
-(EV-0008694, **v2**, train, similarity 0.9614934634717305), вставленная на 4-е место:
-её отсекает фильтр v1+train, а из top-10 выпадает EV-0024079 (0.9602211690080863).
-Т.е. фильтры обрезают ANN-порядок, не изменяя его. Точный поиск даёт 100% recall
-по определению; HNSW — приближённый; recall@K и настройка ef_search — см. BENCH.md.
-
-Справка — что за записи в ANN top-10 (record_id → версия/split):
-
-```text
-  id   | external_key | version_key | split 
--------+--------------+-------------+-------
- 50106 | EV-0000004   | v1          | train
- 50826 | EV-0000724   | v1          | train
- 53076 | EV-0002974   | v1          | train
- 53706 | EV-0003604   | v1          | train
- 63076 | EV-0012974   | v1          | train
- 69776 | EV-0019674   | v1          | train
- 76791 | EV-0026689   | v1          | train
- 85796 | EV-0035694   | v1          | train
- 87016 | EV-0036914   | v1          | train
- 98796 | EV-0008694   | v2          | train
-```
-
----
-
-## Диагностика и принципы
-
-- Диагностический прогон с `SET enable_seqscan=off` на форме CTE+JOIN без фильтров:
-  планировщика принудили к HNSW-скану, но **Execution Time 227.845 ms**
-  (против 4.790 ms при дефолтном Seq Scan + top-N) — при join-зависимом ORDER BY
-  индекс не способен обеспечить порядок, и скан вырождается в полный обход графа.
-  Наглядный пример: отключение типов сканирования делает план «красивым»,
-  но медленнее. Прогон диагностический, в поставку не входит.
-- HNSW-индекс существует с самого начала (миграция) — при снятии планов он
-  удалялся**, все планы получены при настройках по умолчанию.
-- Числа с dev-БД (50k записей); на продакшн-объёмах картина смещается в сторону
-  индексов: курсорная пагинация — всегда индекс (2a), точный векторный поиск с
-  сильными фильтрами дорожает — здесь уместна тонкая настройка (ef_search/recall@K,
-  возможно частичные индексы).
+</details>

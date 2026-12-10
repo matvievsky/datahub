@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,27 +44,12 @@ type ImportReport struct {
 	Invalid     []InvalidRow          `json:"invalid_rows"`
 }
 
-// PackageResult — result of applying a replay package to one version.
-type PackageResult struct {
-	VersionKey string          `json:"version_key"`
-	Counts     UpsertCounts    `json:"counts"`
-	Conflict   *ConflictResult `json:"-"`
-}
-
 const (
 	recordFlushChunk     = 5000
 	annotationFlushChunk = 1000
 	embeddingFlushChunk  = 200
 	scanMaxLine          = 8 << 20
 )
-
-// datasetSpec — dataset description from datasets.json.
-type datasetSpec struct {
-	DatasetKey  string `json:"dataset_key"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	TaskType    string `json:"task_type"`
-}
 
 // versionSpec — version description from datasets.json.
 type versionSpec struct {
@@ -75,8 +61,8 @@ type versionSpec struct {
 }
 
 type datasetsFile struct {
-	Datasets []datasetSpec `json:"datasets"`
-	Versions []versionSpec `json:"versions"`
+	Datasets []domain.DatasetInput `json:"datasets"`
+	Versions []versionSpec         `json:"versions"`
 }
 
 // recordKey — record key in the mapping (version_key, external_key) → record_id.
@@ -89,10 +75,9 @@ type recordKey struct {
 // embeddings JSONL) into the DB. Idempotent: re-running does not grow row
 // counts (existing keys are classified as skipped).
 //
-// Order: datasets + versions as draft → records → groups mapping →
-// publishing versions with desired_final_status="published" (v1); the rest
-// stay draft (v2). Files are processed streaming (per line/chunk); the
-// whole file is never loaded into memory.
+// New versions start as drafts. After loading their data, the importer
+// publishes the versions requested by the manifest and reports the stored
+// state of each version. JSONL files are processed per line/chunk.
 func ImportDataDir(ctx context.Context, pool *pgxpool.Pool, dataDir string) (*ImportReport, error) {
 	raw, err := os.ReadFile(filepath.Join(dataDir, "datasets.json"))
 	if err != nil {
@@ -129,41 +114,45 @@ func ImportDataDir(ctx context.Context, pool *pgxpool.Pool, dataDir string) (*Im
 	if err := importEmbeddings(ctx, pool, mapping, dataDir, &report.Invalid, &report.Embeddings); err != nil {
 		return nil, err
 	}
+	orderedIDs := make([]pgtype.UUID, 0, len(spec.Versions))
 	for _, v := range spec.Versions {
-		vid, ok := versionIDs[v.VersionKey]
-		if !ok {
-			continue
-		}
+		vid := versionIDs[v.VersionKey]
+		orderedIDs = append(orderedIDs, vid)
 		if v.DesiredFinalStatus == "published" {
-			st, err := PublishVersion(ctx, pool, vid)
-			if err != nil {
+			if _, err := PublishVersion(ctx, pool, vid); err != nil {
 				return nil, fmt.Errorf("import: publish %s: %w", v.VersionKey, err)
 			}
-			report.Versions = append(report.Versions, VersionImportResult{
-				VersionKey: v.VersionKey, Status: st.Status,
-				RecordCount: st.RecordCount, VersionChecksum: st.VersionChecksum,
-			})
-			continue
 		}
-		var cnt int64
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM records WHERE version_id = $1`, vid).Scan(&cnt); err != nil {
-			return nil, fmt.Errorf("import: count %s: %w", v.VersionKey, err)
-		}
-		report.Versions = append(report.Versions, VersionImportResult{
-			VersionKey: v.VersionKey, Status: "draft", RecordCount: cnt,
-		})
+	}
+	// Report one database snapshot after publication, in manifest order.
+	rows, err := pool.Query(ctx, `
+		SELECT v.version_key, v.status,
+		       COALESCE(v.record_count, (SELECT count(*) FROM records r WHERE r.version_id = v.id)),
+		       COALESCE(v.version_checksum, '')
+		FROM unnest($1::uuid[]) WITH ORDINALITY AS requested(id, ord)
+		JOIN dataset_versions v ON v.id = requested.id
+		ORDER BY requested.ord`, orderedIDs)
+	if err != nil {
+		return nil, fmt.Errorf("import: read version state: %w", err)
+	}
+	report.Versions, err = pgx.CollectRows(rows, pgx.RowToStructByPos[VersionImportResult])
+	if err != nil {
+		return nil, fmt.Errorf("import: read version state: %w", err)
+	}
+	if len(report.Versions) != len(orderedIDs) {
+		return nil, fmt.Errorf("import: a version was deleted before its state could be reported")
 	}
 	return report, nil
 }
 
 // ensureDatasetAndVersions idempotently creates the dataset and versions
 // (status='draft'); existing rows are untouched (ON CONFLICT DO NOTHING).
-func ensureDatasetAndVersions(ctx context.Context, pool *pgxpool.Pool, ds datasetSpec, versions []versionSpec) (pgtype.UUID, map[string]pgtype.UUID, error) {
+func ensureDatasetAndVersions(ctx context.Context, pool *pgxpool.Pool, ds domain.DatasetInput, versions []versionSpec) (pgtype.UUID, map[string]pgtype.UUID, error) {
 	var datasetID pgtype.UUID
 	err := pool.QueryRow(ctx,
-		`INSERT INTO datasets (dataset_key, name, description, task_type) VALUES ($1,$2,$3,$4)
+		`INSERT INTO datasets (dataset_key, name, description, task_type, status) VALUES ($1,$2,$3,$4,$5)
 		 ON CONFLICT (dataset_key) DO NOTHING RETURNING id`,
-		ds.DatasetKey, ds.Name, ds.Description, ds.TaskType).Scan(&datasetID)
+		ds.DatasetKey, ds.Name, ds.Description, ds.TaskType, ds.InitialStatus()).Scan(&datasetID)
 	if err == pgx.ErrNoRows {
 		err = pool.QueryRow(ctx, `SELECT id FROM datasets WHERE dataset_key = $1`, ds.DatasetKey).Scan(&datasetID)
 	}
@@ -223,30 +212,21 @@ func importRecords(ctx context.Context, pool *pgxpool.Pool, datasetID pgtype.UUI
 		return fmt.Errorf("import: open records.jsonl: %w", err)
 	}
 	defer f.Close()
-	buffers := make(map[string][]domain.RecordInput)
+	type chunk struct {
+		records      []domain.RecordInput
+		excludedKeys map[string]bool
+	}
+	buffers := make(map[string]*chunk)
 	flush := func(vk string) error {
 		buf := buffers[vk]
-		if len(buf) == 0 {
-			return nil
-		}
 		tx, err := pool.Begin(ctx)
 		if err != nil {
 			return fmt.Errorf("import: records %s: begin: %w", vk, err)
 		}
-		counts, conflict, err := RecordBulkUpsert(ctx, tx, datasetID, versionIDs[vk], buf)
+		counts, err := upsertRecordChunk(ctx, tx, datasetID, versionIDs[vk], buf.records, buf.excludedKeys)
 		if err != nil {
 			tx.Rollback(ctx)
 			return fmt.Errorf("import: records %s: %w", vk, err)
-		}
-		if conflict != nil {
-			tx.Rollback(ctx) // full package rollback: no partial inserts
-			details := make([]domain.ConflictDetail, 0, len(conflict.Details))
-			for _, d := range conflict.Details {
-				details = append(details, domain.ConflictDetail{
-					ExternalKey: d.ExternalKey, ExpectedHash: d.PackageHash, ActualHash: d.StoredHash,
-				})
-			}
-			return domain.ConflictError(details)
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("import: records %s: commit: %w", vk, err)
@@ -254,7 +234,7 @@ func importRecords(ctx context.Context, pool *pgxpool.Pool, datasetID pgtype.UUI
 		totals.Inserted += counts.Inserted
 		totals.Skipped += counts.Skipped
 		totals.Conflicts += counts.Conflicts
-		buffers[vk] = nil
+		delete(buffers, vk)
 		return nil
 	}
 	line := 0
@@ -275,15 +255,26 @@ func importRecords(ctx context.Context, pool *pgxpool.Pool, datasetID pgtype.UUI
 			*invalid = append(*invalid, InvalidRow{File: "records.jsonl", Line: line, Kind: "unknown_version", Reason: r.VersionKey})
 			continue
 		}
-		if err := domain.ValidateRecord(r, knownGroups); err != nil {
+		if err := domain.ValidateRecord(r, nil); err != nil {
 			*invalid = append(*invalid, InvalidRow{File: "records.jsonl", Line: line, Kind: "invalid", Reason: err.Error()})
 			continue
 		}
-		if _, ok := knownGroups[r.GroupKey]; !ok {
+		buf := buffers[r.VersionKey]
+		if buf == nil {
+			buf = &chunk{}
+			buffers[r.VersionKey] = buf
+		}
+		if err := domain.ValidateGroupSplit(r, knownGroups); err != nil {
+			*invalid = append(*invalid, InvalidRow{File: "records.jsonl", Line: line, Kind: "invalid", Reason: err.Error()})
+			if buf.excludedKeys == nil {
+				buf.excludedKeys = make(map[string]bool)
+			}
+			buf.excludedKeys[r.ExternalKey] = true
+		} else {
 			knownGroups[r.GroupKey] = r.Split
 		}
-		buffers[r.VersionKey] = append(buffers[r.VersionKey], r)
-		if len(buffers[r.VersionKey]) >= recordFlushChunk {
+		buf.records = append(buf.records, r)
+		if len(buf.records) >= recordFlushChunk {
 			if err := flush(r.VersionKey); err != nil {
 				return err
 			}
@@ -446,7 +437,12 @@ func importEmbeddings(ctx context.Context, pool *pgxpool.Pool, mapping map[recor
 		}
 		var e domain.EmbeddingInput
 		if err := json.Unmarshal([]byte(text), &e); err != nil {
-			*invalid = append(*invalid, InvalidRow{File: "embeddings.jsonl", Line: line, Kind: "parse", Reason: err.Error()})
+			kind := "parse"
+			var validation *domain.AppError
+			if errors.As(err, &validation) {
+				kind = "invalid"
+			}
+			*invalid = append(*invalid, InvalidRow{File: "embeddings.jsonl", Line: line, Kind: kind, Reason: err.Error()})
 			continue
 		}
 		if err := domain.ValidateEmbedding(e); err != nil {
@@ -459,7 +455,7 @@ func importEmbeddings(ctx context.Context, pool *pgxpool.Pool, mapping map[recor
 				Reason: fmt.Sprintf("%s/%s", e.VersionKey, e.ExternalKey)})
 			continue
 		}
-		buf = append(buf, EmbeddingRow{RecordID: id, Model: e.EmbeddingModel, VectorText: formatVector(e.Vector)})
+		buf = append(buf, EmbeddingRow{RecordID: id, Model: e.EmbeddingModel, VectorText: FormatVector(e.Vector)})
 		if len(buf) >= embeddingFlushChunk {
 			if err := flush(); err != nil {
 				return err
@@ -472,12 +468,11 @@ func importEmbeddings(ctx context.Context, pool *pgxpool.Pool, mapping map[recor
 	return flush()
 }
 
-// formatVector — text vector literal for the ::vector cast
-// (PostgreSQL vector_in accepts plain decimal format).
-func formatVector(v []float64) string {
+// FormatVector formats each component at pgvector's float32 precision.
+func FormatVector(v []float64) string {
 	parts := make([]string, len(v))
 	for i, x := range v {
-		parts[i] = strconv.FormatFloat(x, 'f', -1, 64)
+		parts[i] = strconv.FormatFloat(x, 'g', -1, 32)
 	}
 	return "[" + strings.Join(parts, ",") + "]"
 }

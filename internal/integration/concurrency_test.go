@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 
@@ -37,7 +38,7 @@ func TestPublishRaceConsistentState(t *testing.T) {
 		for i := 0; i < 100; i++ {
 			recs = append(recs, makeRecord(t, vKey, fmt.Sprintf("k%03d", i), fmt.Sprintf("G%02d", i%5), "train", fmt.Sprintf("race %d %d", iter, i)))
 		}
-		if _, _, err := bulkUpsert(t, pool, ds, vid, recs); err != nil {
+		if _, err := bulkUpsert(t, pool, ds, vid, recs); err != nil {
 			t.Fatalf("iter %d: bulk: %v", iter, err)
 		}
 
@@ -129,8 +130,8 @@ func checksumOf(t *testing.T, pool *pgxpool.Pool, versionID pgtype.UUID) (int64,
 	return n, hex.EncodeToString(h.Sum(nil))
 }
 
-// TestParallelBulkNoDuplicates: two goroutines load one package of 100
-// records simultaneously. Result: exactly 100 rows without duplicates,
+// TestParallelBulkNoDuplicates: two goroutines load the same 100 records
+// in opposite orders. Result: exactly 100 rows without duplicates,
 // each goroutine's counts cover the whole package, no partial state.
 func TestParallelBulkNoDuplicates(t *testing.T) {
 	pool := requireIT(t)
@@ -148,11 +149,13 @@ func TestParallelBulkNoDuplicates(t *testing.T) {
 			recs = append(recs, r)
 			hashes = append(hashes, r.ContentHash)
 		}
+		reversed := slices.Clone(recs)
+		slices.Reverse(reversed)
+		packages := [][]domain.RecordInput{recs, reversed}
 
 		type result struct {
-			counts   application.UpsertCounts
-			conflict *application.ConflictResult
-			err      error
+			counts application.UpsertCounts
+			err    error
 		}
 		results := make([]result, 2)
 		var wg sync.WaitGroup
@@ -167,28 +170,25 @@ func TestParallelBulkNoDuplicates(t *testing.T) {
 					results[g].err = err
 					return
 				}
-				counts, conflict, err := application.RecordBulkUpsert(ctx, tx, ds, vid, recs)
-				switch {
-				case err != nil:
+				counts, err := application.RecordBulkUpsert(ctx, tx, ds, vid, packages[g])
+				if err != nil {
 					tx.Rollback(ctx)
-				case conflict != nil:
-					tx.Rollback(ctx) // package rejected entirely
-				default:
+				} else {
 					err = tx.Commit(ctx)
 				}
-				results[g] = result{counts, conflict, err}
+				results[g] = result{counts, err}
 			}(g)
 		}
 		close(start)
 		wg.Wait()
 
+		if inserted := results[0].counts.Inserted + results[1].counts.Inserted; inserted != len(recs) {
+			t.Errorf("iter %d: both writers reported %d inserts, want %d", iter, inserted, len(recs))
+		}
 		for g := 0; g < 2; g++ {
 			r := results[g]
 			if r.err != nil {
 				t.Fatalf("iter %d g%d: %v", iter, g, r.err)
-			}
-			if r.conflict != nil {
-				t.Fatalf("iter %d g%d: unexpected conflict: %v", iter, g, r.conflict)
 			}
 			if r.counts.Inserted+r.counts.Skipped+r.counts.Conflicts != 100 {
 				t.Fatalf("iter %d g%d: counts %+v do not cover the package of 100", iter, g, r.counts)
@@ -196,7 +196,7 @@ func TestParallelBulkNoDuplicates(t *testing.T) {
 		}
 
 		// Exactly 100 rows, no duplicates, no partial state: every hash comes
-		// from the package (the post-check in RecordBulkUpsert guarantees this).
+		// from the package.
 		var rows, distinct int
 		if err := pool.QueryRow(ctx,
 			`SELECT count(*), count(DISTINCT external_key) FROM records WHERE version_id = $1`, vid).Scan(&rows, &distinct); err != nil {

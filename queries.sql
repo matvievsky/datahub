@@ -9,14 +9,19 @@
 -- All queries are read-only (SELECT only; no INSERT/UPDATE/DELETE/TRUNCATE).
 -- Run:
 --   docker compose exec -T db psql -U datahub -d datahub < queries.sql
---   (or psql -f queries.sql against the datahub DB)
+--   psql -v dataset_key=another_dataset -f queries.sql datahub
+-- The default is mlops_incidents. An unknown key stops the report.
 --
--- Dev-DB results for each query are included as comments below the query text
--- (verified 2026-12-09). Execution plans for three queries (keyset pagination,
--- vector search, aggregation) with EXPLAIN (ANALYZE, BUFFERS) and brief notes
--- — see EXPLAIN.md.
+-- Comments give sample results for mlops_incidents. EXPLAIN.md includes plans
+-- for keyset pagination, vector search and aggregation.
 -- ============================================================================
 
+\set ON_ERROR_STOP on
+\if :{?dataset_key}
+\else
+    \set dataset_key mlops_incidents
+\endif
+SELECT id FROM datasets WHERE dataset_key = :'dataset_key' \gset report_dataset_
 
 -- ----------------------------------------------------------------------------
 -- Query 1. Record count per version and split; share of records having at
@@ -50,6 +55,7 @@ JOIN LATERAL (
     SELECT EXISTS (SELECT 1 FROM annotations a WHERE a.record_id = r.id)
         AS has_annotation
 ) h ON TRUE
+WHERE v.dataset_id = :'report_dataset_id'
 GROUP BY v.version_key, r.split
 ORDER BY v.version_key, r.split;
 
@@ -78,16 +84,20 @@ ORDER BY v.version_key, r.split;
 -- ----------------------------------------------------------------------------
 SELECT v.version_key,
        r.split,
-       a.value->>'label' AS label,
-       count(*)          AS records
+       canonical.label,
+       count(*) AS records
 FROM records r
 JOIN dataset_versions v ON v.id = r.version_id
-JOIN annotations a
-  ON a.record_id = r.id
- AND a.annotator = 'annotator_a'
- AND a.annotation_type = 'label'
-GROUP BY v.version_key, r.split, a.value->>'label'
-ORDER BY v.version_key, r.split, count(*) DESC, a.value->>'label';
+JOIN LATERAL (
+    SELECT a.value->>'label' AS label
+    FROM annotations a
+    WHERE a.record_id = r.id AND a.annotator = 'annotator_a' AND a.annotation_type = 'label'
+    ORDER BY a.annotation_key
+    LIMIT 1
+) canonical ON canonical.label IS NOT NULL
+WHERE v.dataset_id = :'report_dataset_id'
+GROUP BY v.version_key, r.split, canonical.label
+ORDER BY v.version_key, r.split, count(*) DESC, canonical.label;
 
 
 -- ----------------------------------------------------------------------------
@@ -105,7 +115,8 @@ SELECT v.version_key,
        count(*) AS conflicting_records
 FROM records r
 JOIN dataset_versions v ON v.id = r.version_id
-WHERE (SELECT count(DISTINCT a.value->>'label')
+WHERE v.dataset_id = :'report_dataset_id'
+  AND (SELECT count(DISTINCT a.value->>'label')
        FROM annotations a
        WHERE a.record_id = r.id
          AND a.annotation_type = 'label') > 1
@@ -127,14 +138,14 @@ ORDER BY v.version_key;
 --   differs); 30000 v1 records are absent from v2; v2 has no fully new keys.
 -- ----------------------------------------------------------------------------
 WITH v1 AS (
-    SELECT external_key, content_hash
+    SELECT external_key, lower(content_hash) AS content_hash
     FROM records
-    WHERE version_id = (SELECT id FROM dataset_versions WHERE version_key = 'v1')
+    WHERE version_id = (SELECT id FROM dataset_versions WHERE dataset_id = :'report_dataset_id' AND version_key = 'v1')
 ),
 v2 AS (
-    SELECT external_key, content_hash
+    SELECT external_key, lower(content_hash) AS content_hash
     FROM records
-    WHERE version_id = (SELECT id FROM dataset_versions WHERE version_key = 'v2')
+    WHERE version_id = (SELECT id FROM dataset_versions WHERE dataset_id = :'report_dataset_id' AND version_key = 'v2')
 )
 SELECT
     (SELECT count(*) FROM v2
@@ -154,11 +165,10 @@ SELECT
 --
 -- Why deep OFFSET is a poor fit for large tables:
 -- OFFSET N forces the DB to read and discard N rows on EVERY page request —
--- cost grows linearly with the page number (on the dev DB
--- OFFSET 39000 LIMIT 100 — seq scan + sort of ~40k rows, ~84 ms,
--- see EXPLAIN.md). Keyset pagination seeks the cursor position directly:
--- with a fixed split it uses index ix_records_version_split_cursor
--- (version_id, split, created_at DESC, id DESC) — ~3 ms regardless of depth.
+-- the number of skipped rows grows with the offset. Keyset pagination
+-- restricts the next page to keys below the cursor. With a fixed split,
+-- ix_records_version_split_cursor matches the filter and ordering. The
+-- actual two-page query below spans all splits; see its plan in EXPLAIN.md.
 -- Also, OFFSET pagination "drifts" under concurrent inserts/deletes (rows
 -- shift between pages — duplicates and gaps); keyset does not.
 --
@@ -176,94 +186,75 @@ SELECT
 -- (created_at '2026-12-09 08:14:15.693568+00', id 90002) — first row
 -- 90001 | EV-0039899 | INC-0009974 | train (verified).
 --
--- In the app the cursor is passed via bind params $1 (created_at), $2 (id);
--- below — literal values from a dev-DB run as an example.
+-- Both pages below use the same snapshot. The second page uses the cursor from
+-- the first page of the selected dataset, so fresh imports can have any IDs.
 -- ----------------------------------------------------------------------------
-
--- Page 1 (no cursor):
-SELECT id, external_key, group_key, split, created_at
-FROM records
-WHERE version_id = (SELECT id FROM dataset_versions WHERE version_key = 'v1')
-ORDER BY created_at DESC, id DESC
-LIMIT 100;
-
--- Page N (by cursor — last row of the previous page):
-SELECT id, external_key, group_key, split, created_at
-FROM records
-WHERE version_id = (SELECT id FROM dataset_versions WHERE version_key = 'v1')
-  AND (created_at, id) < ('2026-12-09 08:14:15.693568+00'::timestamptz, 90002::bigint)
-ORDER BY created_at DESC, id DESC
-LIMIT 100;
-
-
--- ----------------------------------------------------------------------------
--- Query 5. Top-K search by cosine similarity (pgvector, operator <=> is
--- cosine DISTANCE; similarity = 1 - distance). Filters: version (v1)
--- and split (train). Query vector — first embedding by id (deterministic;
--- in production the vector comes from the API request).
---
--- Exact search with filters (query 5a): plan — Seq Scan records (filter
--- split='train': 40068 rows across all versions) → Hash Join with
--- dataset_versions (v1) → 31964 records → Nested Loop: 31964 index probes
--- on embeddings via uq_embeddings_record_id_embedding_model (6394 of them
--- have an embedding) → top-N heapsort → LIMIT 10. Execution Time 26.7 ms
--- (warm cache; ~169 ms on a cold run), Buffers: shared hit=74191. The HNSW
--- index is not used: with a selective filter (v1+train ≈ 64% of the table)
--- ANN search with post-filter does not guarantee exactly K results, and the
--- planner considers exact search more predictable (details — EXPLAIN.md;
--- ef_search tuning and recall@K — see BENCH.md).
---
--- Result (dev DB), top-10, id|external_key|split|similarity:
---   50106|EV-0000004|train|1                       (the query vector itself)
---   87016|EV-0036914|train|0.9629016805559902
---   76791|EV-0026689|train|0.9617324758092312
---   50826|EV-0000724|train|0.9611029957738927
---   63076|EV-0012974|train|0.9610383200954895
---   53706|EV-0003604|train|0.9608547377841101
---   69776|EV-0019674|train|0.9606080961046228
---   85796|EV-0035694|train|0.9605450320406272
---   53076|EV-0002974|train|0.9604005503773858
---   74181|EV-0024079|train|0.9602211690080863
---
--- ANN search without filters (query 5b): the scalar-subquery form in
--- ORDER BY activates HNSW index ix_embeddings_embedding_hnsw (Index Scan,
--- Order By: embedding <=> (InitPlan).col1) — Execution Time 0.43 ms (warm
--- cache; ~5.9 ms cold), Buffers: shared hit=991 — vs exact search with
--- filters at 26.7 ms / 74191 buffers.
--- Ordering comparison (by id): ANN top-10 without filters = 50106, 87016,
--- 76791, 98796, 50826, 63076, 53706, 69776, 85796, 53076 — the same
--- similarity order as exact search (5a), plus record 98796 (EV-0008694, v2,
--- train, similarity 0.9614934634717305) inserted at position 4: it is cut
--- by the v1+train filter, and EV-0024079 (0.96022) drops out of top-10.
--- I.e. filters trim the ANN ordering without changing it.
---
--- pgvector detail: the CTE+JOIN form (JOIN q ON TRUE, as in 5a) does not
--- activate HNSW — the distance expression depends on a join column and is
--- not pushed into the index; the plan degrades to Seq Scan + top-N heapsort
--- (~4.8 ms). For index activation the distance in ORDER BY must be
--- computable before the scan: a scalar subquery or a bind parameter (API
--- POST /search/similar passes the vector as $1::vector — same constant semantics).
--- ----------------------------------------------------------------------------
-
--- 5a. Exact Top-K search with version and split filters:
-WITH q AS (
-    SELECT embedding FROM embeddings ORDER BY id LIMIT 1
+WITH version AS (
+    SELECT id FROM dataset_versions WHERE dataset_id = :'report_dataset_id' AND version_key = 'v1'
+),
+first_page AS (
+    SELECT id, external_key, group_key, split, created_at
+    FROM records
+    WHERE version_id = (SELECT id FROM version)
+    ORDER BY created_at DESC, id DESC
+    LIMIT 100
+),
+next_page AS (
+    SELECT id, external_key, group_key, split, created_at
+    FROM records
+    WHERE version_id = (SELECT id FROM version)
+      AND (created_at, id) < (SELECT created_at, id FROM first_page ORDER BY created_at, id LIMIT 1)
+    ORDER BY created_at DESC, id DESC
+    LIMIT 100
 )
-SELECT r.id,
-       r.external_key,
-       r.split,
-       1 - (e.embedding <=> q.embedding) AS similarity
-FROM embeddings e
-JOIN records r ON r.id = e.record_id
-JOIN dataset_versions v ON v.id = r.version_id AND v.version_key = 'v1'
-JOIN q ON TRUE
-WHERE r.split = 'train'
-ORDER BY e.embedding <=> q.embedding
-LIMIT 10;
+SELECT 1 AS page, * FROM first_page
+UNION ALL
+SELECT 2 AS page, * FROM next_page
+ORDER BY page, created_at DESC, id DESC;
 
--- 5b. ANN Top-K without filters (order comparison; plan — HNSW):
-SELECT e.record_id,
-       1 - (e.embedding <=> (SELECT embedding FROM embeddings ORDER BY id LIMIT 1)) AS similarity
-FROM embeddings e
-ORDER BY e.embedding <=> (SELECT embedding FROM embeddings ORDER BY id LIMIT 1)
-LIMIT 10;
+
+-- ----------------------------------------------------------------------------
+-- Query 5. Exact and ANN-eligible cosine Top-10 over the same v1/train rows.
+-- The reference is the first cosine-usable embedding by ID in that version and split.
+-- Both searches use its model and rank by cosine distance (smallest first).
+-- The exact baseline materializes the filtered distances before sorting.
+-- The second ordering allows HNSW; PostgreSQL may choose an exact plan for
+-- selective filters. BENCH.md contains the separate HNSW recall measurements.
+-- Sample result (mlops_incidents, 2026-12-10): both methods returned these
+-- external_keys in descending similarity, from 1.0 to 0.9602211690080863:
+-- EV-0000004, EV-0036914, EV-0026689, EV-0000724, EV-0012974,
+-- EV-0003604, EV-0019674, EV-0035694, EV-0002974, EV-0024079.
+-- ----------------------------------------------------------------------------
+WITH version AS (
+    SELECT id FROM dataset_versions WHERE dataset_id = :'report_dataset_id' AND version_key = 'v1'
+),
+reference AS (
+    SELECT e.embedding, e.embedding_model
+    FROM embeddings e
+    JOIN records r ON r.id = e.record_id
+    WHERE r.version_id = (SELECT id FROM version) AND r.split = 'train'
+      AND (e.embedding <=> e.embedding) <> 'NaN'::double precision
+    ORDER BY e.id
+    LIMIT 1
+),
+candidates AS NOT MATERIALIZED (
+    SELECT r.id, r.external_key, r.split,
+           e.embedding <=> (SELECT embedding FROM reference) AS distance
+    FROM embeddings e
+    JOIN records r ON r.id = e.record_id
+    WHERE r.version_id = (SELECT id FROM version) AND r.split = 'train'
+      AND e.embedding_model = (SELECT embedding_model FROM reference)
+      AND (e.embedding <=> e.embedding) <> 'NaN'::double precision
+      AND (e.embedding <=> (SELECT embedding FROM reference)) <> 'NaN'::double precision
+),
+exact_distances AS MATERIALIZED (SELECT * FROM candidates),
+exact_top AS (
+    SELECT * FROM exact_distances ORDER BY distance, id LIMIT 10
+),
+ann_top AS (
+    SELECT * FROM candidates ORDER BY distance LIMIT 10
+)
+SELECT 'exact' AS method, id, external_key, split, 1 - distance AS similarity FROM exact_top
+UNION ALL
+SELECT 'ann_eligible' AS method, id, external_key, split, 1 - distance AS similarity FROM ann_top
+ORDER BY method DESC, similarity DESC, id;

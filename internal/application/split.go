@@ -1,8 +1,15 @@
 package application
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"math/rand"
 	"sort"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // Target shares of the train/val/test splits (80/10/10 guideline).
@@ -25,6 +32,47 @@ type SplitTotals struct {
 	ValRecords   int
 	TestRecords  int
 	TotalRecords int
+}
+
+// LoadSplitGroups counts records across all versions of one dataset.
+// An omitted key is unambiguous only when the database contains a single dataset.
+func LoadSplitGroups(ctx context.Context, pool *pgxpool.Pool, datasetKey string) ([]string, map[string]int, error) {
+	rows, err := pool.Query(ctx, `SELECT id FROM datasets WHERE $1::text = '' OR dataset_key = $1 LIMIT 2`, datasetKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	id, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[pgtype.UUID])
+	switch {
+	case errors.Is(err, pgx.ErrTooManyRows):
+		return nil, nil, fmt.Errorf("multiple datasets found: specify --dataset")
+	case errors.Is(err, pgx.ErrNoRows) && datasetKey == "":
+		return nil, nil, fmt.Errorf("no datasets found: run import first")
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil, fmt.Errorf("dataset %q not found", datasetKey)
+	case err != nil:
+		return nil, nil, err
+	}
+
+	rows, err = pool.Query(ctx, `
+		SELECT r.group_key, count(*)
+		FROM records r JOIN dataset_versions v ON v.id = r.version_id
+		WHERE v.dataset_id = $1 GROUP BY r.group_key`, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var keys []string
+	counts := make(map[string]int)
+	for rows.Next() {
+		var key string
+		var count int
+		if err := rows.Scan(&key, &count); err != nil {
+			return nil, nil, err
+		}
+		keys = append(keys, key)
+		counts[key] = count
+	}
+	return keys, counts, rows.Err()
 }
 
 // AssignSplits distributes group_keys across train/val/test so record

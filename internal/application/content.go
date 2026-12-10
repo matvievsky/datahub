@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/matvievsky/datahub/internal/domain"
 )
 
 // AnnotationRow — an annotation with its resolved version-record reference.
@@ -38,94 +40,62 @@ const (
 	checkChunkSize  = 5000
 )
 
-// AnnotationBulkInsert bulk-inserts annotations in the given transaction
-// (the caller commits or rolls back). Idempotent: existing annotation_key
-// (UNIQUE) are skipped. The record reference is resolved by the caller
-// (record_id); insert is race-safe via
-// ON CONFLICT (annotation_key) DO NOTHING.
+// AnnotationBulkInsert inserts new keys and counts identical annotations as skipped.
+// A reused key with different content rejects the caller's transaction.
 func AnnotationBulkInsert(ctx context.Context, tx pgx.Tx, rows []AnnotationRow) (UpsertCounts, error) {
-	if len(rows) == 0 {
-		return UpsertCounts{}, nil
-	}
-	keys := make([]string, 0, len(rows))
-	seen := make(map[string]bool, len(rows))
-	for _, r := range rows {
-		if !seen[r.AnnotationKey] {
-			seen[r.AnnotationKey] = true
-			keys = append(keys, r.AnnotationKey)
-		}
-	}
-	existing, err := existingAnnotationKeys(ctx, tx, keys)
-	if err != nil {
-		return UpsertCounts{}, err
-	}
-	counts := UpsertCounts{}
-	inPkg := make(map[string]bool, len(rows))
-	var toInsert []AnnotationRow
-	for _, r := range rows {
-		if existing[r.AnnotationKey] || inPkg[r.AnnotationKey] {
-			counts.Skipped++
-			continue
-		}
-		inPkg[r.AnnotationKey] = true
-		toInsert = append(toInsert, r)
-	}
-	for start := 0; start < len(toInsert); start += annotationChunk {
-		end := min(start+annotationChunk, len(toInsert))
-		if err := insertAnnotationsChunk(ctx, tx, toInsert[start:end]); err != nil {
+	var counts UpsertCounts
+	for start := 0; start < len(rows); start += annotationChunk {
+		chunk := rows[start:min(start+annotationChunk, len(rows))]
+		inserted, err := insertAnnotationsChunk(ctx, tx, chunk)
+		if err != nil {
 			return UpsertCounts{}, err
 		}
+		counts.Inserted += inserted
+		counts.Skipped += len(chunk) - inserted
 	}
-	counts.Inserted = len(toInsert)
 	return counts, nil
 }
 
-func existingAnnotationKeys(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error) {
-	out := make(map[string]bool, len(keys))
-	for start := 0; start < len(keys); start += checkChunkSize {
-		end := min(start+checkChunkSize, len(keys))
-		rows, err := tx.Query(ctx,
-			`SELECT annotation_key FROM annotations WHERE annotation_key = ANY($1::text[])`, keys[start:end])
-		if err != nil {
-			return nil, err
-		}
-		if err := func() error {
-			defer rows.Close()
-			for rows.Next() {
-				var k string
-				if err := rows.Scan(&k); err != nil {
-					return err
-				}
-				out[k] = true
-			}
-			return rows.Err()
-		}(); err != nil {
-			return nil, err
-		}
+func insertAnnotationsChunk(ctx context.Context, tx pgx.Tx, rows []AnnotationRow) (int, error) {
+	const input = `WITH incoming AS (
+		SELECT (item->>'record_id')::bigint AS record_id, item->>'annotation_type' AS annotation_type,
+		       item->>'annotation_key' AS annotation_key, item->'value' AS value,
+		       item->>'annotator' AS annotator, (item->>'confidence')::numeric AS confidence
+		FROM jsonb_array_elements($1::jsonb) AS batch(item)
+	) `
+	// Skip stored keys before INSERT so a replay against a published version
+	// never fires its immutability trigger. The unique constraint handles races.
+	tag, err := tx.Exec(ctx, input+`
+		INSERT INTO annotations (record_id, annotation_type, annotation_key, value, annotator, confidence)
+		SELECT record_id, annotation_type, annotation_key, value, annotator, confidence
+		FROM incoming i
+		WHERE NOT EXISTS (SELECT 1 FROM annotations a WHERE a.annotation_key = i.annotation_key)
+		ORDER BY annotation_key
+		ON CONFLICT (annotation_key) DO NOTHING`, rows)
+	if err != nil {
+		return 0, err
 	}
-	return out, nil
-}
+	inserted := int(tag.RowsAffected())
+	if inserted == len(rows) {
+		return inserted, nil
+	}
 
-func insertAnnotationsChunk(ctx context.Context, tx pgx.Tx, rows []AnnotationRow) error {
-	if len(rows) == 0 {
-		return nil
+	// A fresh READ COMMITTED snapshot includes any concurrent winner of ON CONFLICT.
+	var conflictKey string
+	err = tx.QueryRow(ctx, input+`
+		SELECT i.annotation_key
+		FROM incoming i LEFT JOIN annotations a ON a.annotation_key = i.annotation_key
+		WHERE (a.record_id, a.annotation_type, a.value, a.annotator, a.confidence)
+		      IS DISTINCT FROM (i.record_id, i.annotation_type, i.value, i.annotator, i.confidence)
+		ORDER BY i.annotation_key LIMIT 1`, rows).Scan(&conflictKey)
+	if err == pgx.ErrNoRows {
+		return inserted, nil
 	}
-	var b strings.Builder
-	args := make([]any, 0, len(rows)*6)
-	b.WriteString("INSERT INTO annotations (record_id, annotation_type, annotation_key, value, annotator, confidence) VALUES ")
-	for i := range rows {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		base := len(args) + 1
-		fmt.Fprintf(&b, "($%d,$%d,$%d,$%d::text::jsonb,$%d,$%d::text::numeric)",
-			base, base+1, base+2, base+3, base+4, base+5)
-		r := rows[i]
-		args = append(args, r.RecordID, r.AnnotationType, r.AnnotationKey, string(r.Value), r.Annotator, r.Confidence)
+	if err != nil {
+		return 0, err
 	}
-	b.WriteString(" ON CONFLICT (annotation_key) DO NOTHING")
-	_, err := tx.Exec(ctx, b.String(), args...)
-	return err
+	return 0, &domain.AppError{Code: domain.CodeConflict,
+		Message: fmt.Sprintf("annotation key %q already has different content or belongs to another record", conflictKey)}
 }
 
 // EmbeddingBulkInsert bulk-inserts embeddings in the given transaction.
@@ -149,26 +119,26 @@ func EmbeddingBulkInsert(ctx context.Context, tx pgx.Tx, rows []EmbeddingRow) (U
 	if err != nil {
 		return UpsertCounts{}, err
 	}
-	counts := UpsertCounts{}
 	inPkg := make(map[embeddingPair]bool, len(rows))
 	var toInsert []EmbeddingRow
 	for _, r := range rows {
 		p := embeddingPair{r.RecordID, r.Model}
 		if existing[p] || inPkg[p] {
-			counts.Skipped++
 			continue
 		}
 		inPkg[p] = true
 		toInsert = append(toInsert, r)
 	}
+	var inserted int
 	for start := 0; start < len(toInsert); start += embeddingChunk {
 		end := min(start+embeddingChunk, len(toInsert))
-		if err := insertEmbeddingsChunk(ctx, tx, toInsert[start:end]); err != nil {
+		n, err := insertEmbeddingsChunk(ctx, tx, toInsert[start:end])
+		if err != nil {
 			return UpsertCounts{}, err
 		}
+		inserted += n
 	}
-	counts.Inserted = len(toInsert)
-	return counts, nil
+	return UpsertCounts{Inserted: inserted, Skipped: len(rows) - inserted}, nil
 }
 
 func existingEmbeddings(ctx context.Context, tx pgx.Tx, recordIDs []int64) (map[embeddingPair]bool, error) {
@@ -198,10 +168,7 @@ func existingEmbeddings(ctx context.Context, tx pgx.Tx, recordIDs []int64) (map[
 	return out, nil
 }
 
-func insertEmbeddingsChunk(ctx context.Context, tx pgx.Tx, rows []EmbeddingRow) error {
-	if len(rows) == 0 {
-		return nil
-	}
+func insertEmbeddingsChunk(ctx context.Context, tx pgx.Tx, rows []EmbeddingRow) (int, error) {
 	var b strings.Builder
 	args := make([]any, 0, len(rows)*3)
 	b.WriteString("INSERT INTO embeddings (record_id, embedding_model, embedding) VALUES ")
@@ -215,6 +182,6 @@ func insertEmbeddingsChunk(ctx context.Context, tx pgx.Tx, rows []EmbeddingRow) 
 		args = append(args, r.RecordID, r.Model, r.VectorText)
 	}
 	b.WriteString(" ON CONFLICT (record_id, embedding_model) DO NOTHING")
-	_, err := tx.Exec(ctx, b.String(), args...)
-	return err
+	tag, err := tx.Exec(ctx, b.String(), args...)
+	return int(tag.RowsAffected()), err
 }

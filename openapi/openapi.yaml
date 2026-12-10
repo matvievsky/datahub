@@ -17,16 +17,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                dataset_key:
-                  type: string
-                description:
-                  type: string
-                name:
-                  type: string
-                task_type:
-                  type: string
+              $ref: '#/components/schemas/DatasetInput'
         required: true
       responses:
         "201":
@@ -46,6 +37,8 @@ paths:
                   id:
                     type: string
                   name:
+                    type: string
+                  status:
                     type: string
                   task_type:
                     type: string
@@ -80,6 +73,8 @@ paths:
                 type: object
                 properties:
                   dataset_id:
+                    type: string
+                  dataset_status:
                     type: string
                   versions:
                     type: array
@@ -232,10 +227,10 @@ paths:
                 format: binary
   /records/{recordID}/annotations:
     post:
-      summary: 'handleCreateAnnotation — POST /records/{id}/annotations: annotate a record from a draft version (201).'
+      summary: 'handleCreateAnnotation — POST /records/{id}/annotations: annotate a record from a draft version.'
       description: |-
-        Validation via domain.ValidateAnnotation
-        (confidence ∈ [0,1]); writing to a published version → 409.
+        A new annotation returns 201, an identical replay
+        returns 200, and a conflicting annotation key or immutable version returns 409.
       operationId: postRecordsByRecordIDAnnotations
       parameters:
         - name: recordID
@@ -250,19 +245,18 @@ paths:
               $ref: '#/components/schemas/AnnotationInput'
         required: true
       responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/annotationResult'
         "201":
           description: Created
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  annotation_key:
-                    type: string
-                  record_id:
-                    type: integer
-                  status:
-                    type: string
+                $ref: '#/components/schemas/annotationResult'
         "400":
           description: Bad Request
           content:
@@ -282,9 +276,7 @@ paths:
                 embedding_model:
                   type: string
                 query_vector:
-                  type: array
-                  items:
-                    type: number
+                  $ref: '#/components/schemas/Vector'
                 split:
                   type: string
                 top_k:
@@ -348,7 +340,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/errorBody'
-  /versions/{versionID}/embeddings{bulk}:
+  /versions/{versionID}/embeddings:bulk:
     post:
       summary: 'handleEmbeddingsBulk — POST /versions/{id}/embeddings:bulk: bulk vector load via application.EmbeddingBulkInsert (idempotent on the (record_id, embedding_model) pair); validation: 384 finite numbers, non-zero.'
       operationId: postVersionsByVersionIDEmbeddingsBulk
@@ -358,12 +350,6 @@ paths:
           required: true
           schema:
             type: string
-        - name: bulk
-          in: path
-          required: true
-          schema:
-            type: string
-          x-warning: This parameter is present in the path but not found in the code.
       requestBody:
         content:
           application/json:
@@ -430,6 +416,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/errorBody'
+        "500":
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/errorBody'
   /versions/{versionID}/records:
     get:
       summary: 'handleListRecords — GET /versions/{id}/records?split=&limit=&cursor=: records with keyset pagination (created_at DESC, id DESC; keyset cursor on (created_at, id) excludes duplicates and gaps).'
@@ -478,7 +470,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/errorBody'
-  /versions/{versionID}/records{bulk}:
+  /versions/{versionID}/records:bulk:
     post:
       summary: 'handleRecordsBulk — POST /versions/{id}/records:bulk: bulk record load via application.RecordBulkUpsert (idempotent on (version_id, external_key); content_hash conflict → 409 with full package rollback in one transaction — no partial inserts).'
       operationId: postVersionsByVersionIDRecordsBulk
@@ -488,12 +480,6 @@ paths:
           required: true
           schema:
             type: string
-        - name: bulk
-          in: path
-          required: true
-          schema:
-            type: string
-          x-warning: This parameter is present in the path but not found in the code.
       requestBody:
         content:
           application/json:
@@ -532,16 +518,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  conflicts:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/ConflictEntry'
-                  error:
-                    type: object
-                    additionalProperties:
-                      type: object
+                $ref: '#/components/schemas/bulkConflictResponse'
   /versions/{versionID}/sample:
     get:
       summary: 'handleSample — GET /versions/{id}/sample?split=&n=&strategy=&seed=: random or stratified sample.'
@@ -599,7 +576,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/errorBody'
-  /versions/{versionID}{publish}:
+  /versions/{versionID}:publish:
     post:
       summary: 'handlePublishVersion — POST /versions/{id}:publish: atomic publish of a draft version via application.PublishVersion (invariants → 422, re-publish is idempotent, foreign status → 409).'
       operationId: postVersionsByVersionIDPublish
@@ -609,12 +586,6 @@ paths:
           required: true
           schema:
             type: string
-        - name: publish
-          in: path
-          required: true
-          schema:
-            type: string
-          x-warning: This parameter is present in the path but not found in the code.
       responses:
         "200":
           description: OK
@@ -659,6 +630,21 @@ components:
           type: string
         stored_hash:
           type: string
+    DatasetInput:
+      type: object
+      description: DatasetInput is the creation metadata shared by POST /datasets and datasets.json.
+      properties:
+        dataset_key:
+          type: string
+        description:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+          description: Status is active (the default) or archived, independently of version status.
+        task_type:
+          type: string
     EmbeddingInput:
       type: object
       description: EmbeddingInput — an embedding from the JSONL stream.
@@ -668,9 +654,7 @@ components:
         external_key:
           type: string
         vector:
-          type: array
-          items:
-            type: number
+          $ref: '#/components/schemas/Vector'
         version_key:
           type: string
     RecordInput:
@@ -689,6 +673,13 @@ components:
           type: string
         version_key:
           type: string
+    Vector:
+      type: array
+      description: |-
+        Vector contains 384 numeric components rounded to pgvector's float32 precision.
+        Cosine search requires a finite, nonzero squared norm at this precision.
+      items:
+        type: number
     VersionState:
       type: object
       description: VersionState — version state (for the publish response and idempotent retries).
@@ -704,6 +695,24 @@ components:
           type: string
         version_key:
           type: string
+    annotationResult:
+      type: object
+      properties:
+        annotation_key:
+          type: string
+        record_id:
+          type: integer
+        status:
+          type: string
+    bulkConflictResponse:
+      type: object
+      properties:
+        conflicts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConflictEntry'
+        error:
+          $ref: '#/components/schemas/errorDetail'
     errorBody:
       type: object
       description: errorBody — the error envelope of a response (README.md, "Errors").

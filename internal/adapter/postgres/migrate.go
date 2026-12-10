@@ -17,16 +17,26 @@ import (
 // Migrate applies migrations with golang-migrate: Up() to head, or Step(-1)
 // when down is true. The SQL files are embedded in the binary.
 func Migrate(ctx context.Context, url string, down bool) error {
-	src, err := iofs.New(migrations.FS, ".")
-	if err != nil {
-		return fmt.Errorf("migration source: %w", err)
-	}
 	db, err := sql.Open("pgx", url)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
 	defer db.Close()
-	driver, err := migratepg.WithInstance(db, &migratepg.Config{})
+	return MigrateDB(ctx, db, down)
+}
+
+// MigrateDB applies the embedded migrations using an existing connection pool.
+func MigrateDB(ctx context.Context, db *sql.DB, down bool) error {
+	src, err := iofs.New(migrations.FS, ".")
+	if err != nil {
+		return fmt.Errorf("migration source: %w", err)
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("migration connection: %w", err)
+	}
+	defer conn.Close()
+	driver, err := migratepg.WithConnection(ctx, conn, &migratepg.Config{})
 	if err != nil {
 		return fmt.Errorf("migration driver: %w", err)
 	}

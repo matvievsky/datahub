@@ -12,6 +12,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -103,9 +104,9 @@ func TestBulkIdempotent(t *testing.T) {
 		recs = append(recs, makeRecord(t, "v1", fmt.Sprintf("k%03d", i), fmt.Sprintf("G%02d", i%5), "train", fmt.Sprintf("incident %d", i)))
 	}
 
-	counts, conflict, err := bulkUpsert(t, pool, ds, v1, recs)
-	if err != nil || conflict != nil {
-		t.Fatalf("first bulk: err=%v conflict=%v", err, conflict)
+	counts, err := bulkUpsert(t, pool, ds, v1, recs)
+	if err != nil {
+		t.Fatalf("first bulk: %v", err)
 	}
 	if counts.Inserted != n || counts.Skipped != 0 || counts.Conflicts != 0 {
 		t.Fatalf("first bulk counts = %+v, want inserted=%d", counts, n)
@@ -115,9 +116,9 @@ func TestBulkIdempotent(t *testing.T) {
 	}
 
 	// Re-sending the same package: all keys classified as skipped, no records written.
-	counts, conflict, err = bulkUpsert(t, pool, ds, v1, recs)
-	if err != nil || conflict != nil {
-		t.Fatalf("second bulk: err=%v conflict=%v", err, conflict)
+	counts, err = bulkUpsert(t, pool, ds, v1, recs)
+	if err != nil {
+		t.Fatalf("second bulk: %v", err)
 	}
 	if counts.Inserted != 0 || counts.Skipped != n || counts.Conflicts != 0 {
 		t.Fatalf("second bulk counts = %+v, want inserted=0 skipped=%d conflicts=0", counts, n)
@@ -142,7 +143,7 @@ func TestBulkConflictRollsBackWholePackage(t *testing.T) {
 		makeRecord(t, "v1", "k2", "G2", "train", "two"),
 		makeRecord(t, "v1", "k3", "G3", "test", "three"),
 	}
-	if _, _, err := bulkUpsert(t, pool, ds, v1, base); err != nil {
+	if _, err := bulkUpsert(t, pool, ds, v1, base); err != nil {
 		t.Fatalf("seed bulk: %v", err)
 	}
 	storedK2 := base[1].ContentHash
@@ -154,12 +155,10 @@ func TestBulkConflictRollsBackWholePackage(t *testing.T) {
 		base[2],
 		makeRecord(t, "v1", "k4", "G4", "val", "four"),
 	)
-	counts, conflict, err := bulkUpsert(t, pool, ds, v1, conflicting)
-	if err != nil {
-		t.Fatalf("conflict bulk: %v", err)
-	}
-	if conflict == nil {
-		t.Fatal("expected ConflictResult, got nil")
+	counts, err := bulkUpsert(t, pool, ds, v1, conflicting)
+	var conflict *application.BulkConflictError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("expected BulkConflictError, got %v", err)
 	}
 	if len(conflict.Details) != 1 || conflict.Details[0].ExternalKey != "k2" {
 		t.Fatalf("conflict details = %+v, want exactly k2", conflict.Details)
@@ -200,7 +199,7 @@ func TestPublishedVersionImmutable(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		recs = append(recs, makeRecord(t, "v1", fmt.Sprintf("k%d", i), fmt.Sprintf("G%d", i), "train", fmt.Sprintf("text %d", i)))
 	}
-	if _, _, err := bulkUpsert(t, pool, ds, v1, recs); err != nil {
+	if _, err := bulkUpsert(t, pool, ds, v1, recs); err != nil {
 		t.Fatalf("bulk: %v", err)
 	}
 
@@ -223,16 +222,16 @@ func TestPublishedVersionImmutable(t *testing.T) {
 
 	// New record into a published version → the DB trigger rejects.
 	newRec := makeRecord(t, "v1", "k-new", "G-new", "train", "should fail")
-	if _, _, err := bulkUpsert(t, pool, ds, v1, []domain.RecordInput{newRec}); err == nil {
+	if _, err := bulkUpsert(t, pool, ds, v1, []domain.RecordInput{newRec}); err == nil {
 		t.Fatal("bulk into published version succeeded, want trigger error")
 	} else if !strings.Contains(err.Error(), "immutable") {
 		t.Errorf("bulk error = %v, want 'published version is immutable'", err)
 	}
 
 	// Identical package (all skipped, no records) — passes at the application level.
-	counts, conflict, err := bulkUpsert(t, pool, ds, v1, recs)
-	if err != nil || conflict != nil {
-		t.Fatalf("identical bulk: err=%v conflict=%v", err, conflict)
+	counts, err := bulkUpsert(t, pool, ds, v1, recs)
+	if err != nil {
+		t.Fatalf("identical bulk: %v", err)
 	}
 	if counts.Inserted != 0 || counts.Skipped != 5 {
 		t.Fatalf("identical bulk counts = %+v, want 0/5", counts)
@@ -310,25 +309,17 @@ func TestGroupSplitFirstWriterWins(t *testing.T) {
 	v2 := newVersion(t, ds, "v2", 2)
 
 	// v1: group G1 → train (first writer).
-	if _, _, err := bulkUpsert(t, pool, ds, v1, []domain.RecordInput{
+	if _, err := bulkUpsert(t, pool, ds, v1, []domain.RecordInput{
 		makeRecord(t, "v1", "k1", "G1", "train", "one"),
 		makeRecord(t, "v1", "k2", "G1", "train", "two"),
 	}); err != nil {
 		t.Fatalf("v1 bulk: %v", err)
 	}
 
-	// Validation with known groups rejects G1 → val (422).
-	known, err := application.LoadKnownGroups(ctx, pool, ds)
-	if err != nil {
-		t.Fatalf("load known groups: %v", err)
-	}
-	if known["G1"] != "train" {
-		t.Fatalf("known groups G1 = %q, want train", known["G1"])
-	}
 	bad := makeRecord(t, "v2", "k3", "G1", "val", "three")
-	err = domain.ValidateRecord(bad, known)
+	_, err := bulkUpsert(t, pool, ds, v2, []domain.RecordInput{bad})
 	if err == nil {
-		t.Fatal("ValidateRecord accepted G1→val, want 422")
+		t.Fatal("bulk accepted G1→val, want 422")
 	}
 	if appErr, ok := err.(*domain.AppError); !ok || appErr.Code != domain.CodeValidation {
 		t.Errorf("error = %v (%T), want AppError 422", err, err)
@@ -399,7 +390,7 @@ func TestKeysetPaginationComplete(t *testing.T) {
 	for i := 0; i < total; i++ {
 		recs = append(recs, makeRecord(t, "v1", fmt.Sprintf("k%03d", i), fmt.Sprintf("G%02d", i%7), "train", fmt.Sprintf("incident %d", i)))
 	}
-	if _, _, err := bulkUpsert(t, pool, ds, v1, recs); err != nil {
+	if _, err := bulkUpsert(t, pool, ds, v1, recs); err != nil {
 		t.Fatalf("bulk: %v", err)
 	}
 	// One insert transaction → created_at identical for all records:
@@ -516,7 +507,7 @@ func TestExportOrderAndCanonicalContent(t *testing.T) {
 		makeRecord(t, "v1", "k5", "G3", "test", "text five"),
 		makeRecord(t, "v1", "k4", "G2", "val", "text four"),
 	}
-	if _, _, err := bulkUpsert(t, pool, ds, v1, recs); err != nil {
+	if _, err := bulkUpsert(t, pool, ds, v1, recs); err != nil {
 		t.Fatalf("bulk: %v", err)
 	}
 	byKey := map[string]domain.RecordInput{}
@@ -620,14 +611,14 @@ func TestSearchSimilarFiltersAndOrder(t *testing.T) {
 	v1 := newVersion(t, ds, "v1", 1)
 	v2 := newVersion(t, ds, "v2", 2)
 
-	if _, _, err := bulkUpsert(t, pool, ds, v1, []domain.RecordInput{
+	if _, err := bulkUpsert(t, pool, ds, v1, []domain.RecordInput{
 		makeRecord(t, "v1", "s-train", "G1", "train", "train record"),
 		makeRecord(t, "v1", "s-val", "G2", "val", "val record"),
 		makeRecord(t, "v1", "s-mix", "G3", "train", "mix record"),
 	}); err != nil {
 		t.Fatalf("v1 bulk: %v", err)
 	}
-	if _, _, err := bulkUpsert(t, pool, ds, v2, []domain.RecordInput{
+	if _, err := bulkUpsert(t, pool, ds, v2, []domain.RecordInput{
 		makeRecord(t, "v2", "s-v2", "G4", "train", "v2 record"),
 	}); err != nil {
 		t.Fatalf("v2 bulk: %v", err)
@@ -855,5 +846,26 @@ func TestReimportDatasetNoDuplicates(t *testing.T) {
 		if v.VersionKey == "v1" && (v.Status != "published" || v.VersionChecksum != v1sum) {
 			t.Errorf("v1 after reimport = %+v, want published/%s", v, v1sum)
 		}
+	}
+
+	changed := makeRecord(t, "v2", "k015", "g15", "train", "changed")
+	newRow := makeRecord(t, "v2", "new", "g15", "train", "new row")
+	var chunk strings.Builder
+	enc := json.NewEncoder(&chunk)
+	for _, row := range []domain.RecordInput{newRow, changed} {
+		if err := enc.Encode(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "records.jsonl"), []byte(chunk.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = application.ImportDataDir(ctx, pool, dir)
+	var conflict *application.BulkConflictError
+	if !errors.As(err, &conflict) || len(conflict.Details) != 1 || conflict.Details[0].ExternalKey != changed.ExternalKey {
+		t.Fatalf("import of conflicting chunk returned %v", err)
+	}
+	if got := countRows(t, pool, "SELECT count(*) FROM records"); got != 20 {
+		t.Fatalf("conflicting reimport changed record count to %d", got)
 	}
 }

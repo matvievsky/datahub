@@ -22,15 +22,13 @@ type VersionState struct {
 	PublishedAt     pgtype.Timestamptz `json:"published_at"`
 }
 
-// PublishVersion atomically publishes a draft version (shared by API and CLI):
-//   - in one transaction: invariant checks (group_key → one split;
-//     annotation and embedding references point to existing records),
-//     record_count and version_checksum computation (sha256-hex over
-//     "external_key|content_hash\n" lines sorted by external_key),
-//     and a conditional UPDATE ... SET status='published' WHERE status='draft';
-//   - rowcount == 0 (version already published) → idempotent retry:
-//     current state is returned without error;
-//   - violated invariant → 422 error, the version is not published.
+// UsableEmbeddingSQL checks the stored vector with pgvector's own cosine
+// arithmetic. A zero or overflowing float32 squared norm gives NaN against
+// itself, even when the distance to a different query vector looks finite.
+const UsableEmbeddingSQL = "(e.embedding <=> e.embedding) <> 'NaN'::double precision"
+
+// PublishVersion locks the version before checking invariants and computing
+// the checksum. Triggers on its data acquire a conflicting shared lock.
 func PublishVersion(ctx context.Context, pool *pgxpool.Pool, versionID pgtype.UUID) (VersionState, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -38,7 +36,7 @@ func PublishVersion(ctx context.Context, pool *pgxpool.Pool, versionID pgtype.UU
 	}
 	defer tx.Rollback(ctx) // no-op after Commit
 
-	st, err := loadVersionState(ctx, tx, versionID)
+	st, err := lockVersionState(ctx, tx, versionID)
 	if err != nil {
 		return VersionState{}, err
 	}
@@ -55,24 +53,19 @@ func PublishVersion(ctx context.Context, pool *pgxpool.Pool, versionID pgtype.UU
 	if err := checkPublishInvariants(ctx, tx, versionID); err != nil {
 		return VersionState{}, err
 	}
+	if err := normalizeDraftHashes(ctx, tx, versionID); err != nil {
+		return VersionState{}, fmt.Errorf("publish: normalize content hashes: %w", err)
+	}
 	count, checksum, err := versionChecksum(ctx, tx, versionID)
 	if err != nil {
 		return VersionState{}, err
 	}
-	tag, err := tx.Exec(ctx,
+	err = tx.QueryRow(ctx,
 		`UPDATE dataset_versions SET status = 'published', published_at = now(), record_count = $2, version_checksum = $3
-		 WHERE id = $1 AND status = 'draft'`,
-		versionID, count, checksum)
+		 WHERE id = $1 RETURNING published_at`,
+		versionID, count, checksum).Scan(&st.PublishedAt)
 	if err != nil {
 		return VersionState{}, fmt.Errorf("publish: update: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		// Concurrent publish between read and UPDATE: re-read the state.
-		st2, err := loadVersionState(ctx, tx, versionID)
-		if err != nil {
-			return VersionState{}, err
-		}
-		return st2, nil // idempotent retry
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return VersionState{}, fmt.Errorf("publish: commit: %w", err)
@@ -83,11 +76,11 @@ func PublishVersion(ctx context.Context, pool *pgxpool.Pool, versionID pgtype.UU
 	return st, nil
 }
 
-func loadVersionState(ctx context.Context, tx pgx.Tx, versionID pgtype.UUID) (VersionState, error) {
+func lockVersionState(ctx context.Context, tx pgx.Tx, versionID pgtype.UUID) (VersionState, error) {
 	var st VersionState
 	err := tx.QueryRow(ctx,
 		`SELECT version_key, status, COALESCE(record_count, 0), COALESCE(version_checksum, ''), published_at
-		 FROM dataset_versions WHERE id = $1`, versionID).
+		 FROM dataset_versions WHERE id = $1 FOR UPDATE`, versionID).
 		Scan(&st.VersionKey, &st.Status, &st.RecordCount, &st.VersionChecksum, &st.PublishedAt)
 	if err == pgx.ErrNoRows {
 		return VersionState{}, &domain.AppError{Code: domain.CodeNotFound, Message: "version not found"}
@@ -105,6 +98,7 @@ func loadVersionState(ctx context.Context, tx pgx.Tx, versionID pgtype.UUID) (Ve
 //  2. Annotation and embedding references point to existing records
 //     (guards against dangling references; FKs guarantee this in the
 //     schema, but the check makes violations visible at publish level).
+//  3. Stored embeddings have a usable norm for cosine search.
 func checkPublishInvariants(ctx context.Context, tx pgx.Tx, versionID pgtype.UUID) error {
 	var mismatched int
 	err := tx.QueryRow(ctx, `
@@ -131,7 +125,39 @@ func checkPublishInvariants(ctx context.Context, tx pgx.Tx, versionID pgtype.UUI
 		return &domain.AppError{Code: domain.CodeValidation,
 			Message: fmt.Sprintf("reference invariant violated: %d dangling annotation/embedding reference(s)", dangling)}
 	}
-	return nil
+	var key, model string
+	err = tx.QueryRow(ctx, `
+		SELECT r.external_key, e.embedding_model FROM embeddings e JOIN records r ON r.id = e.record_id
+		WHERE r.version_id = $1 AND NOT (`+UsableEmbeddingSQL+`) LIMIT 1`, versionID).Scan(&key, &model)
+	if err == pgx.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("publish: embedding norm: %w", err)
+	}
+	return domain.ValidationError("record %q model %q: embedding has an unusable cosine norm", key, model)
+}
+
+// Old writers preserved the caller's hex spelling. Normalize the locked
+// draft and its numeric payload sources together so that an export can
+// reproduce the checksum. Already published versions keep their original bytes.
+func normalizeDraftHashes(ctx context.Context, tx pgx.Tx, versionID pgtype.UUID) error {
+	_, err := tx.Exec(ctx, `
+		WITH mixed AS (
+			SELECT id, content_hash FROM records
+			WHERE version_id = $1 AND content_hash <> lower(content_hash)
+		), old_sources AS (
+			DELETE FROM record_payload_sources s USING mixed m
+			WHERE (s.record_id, s.content_hash) = (m.id, m.content_hash)
+			RETURNING s.record_id, s.content_hash, s.document
+		), canonical_sources AS (
+			INSERT INTO record_payload_sources (record_id, content_hash, document)
+			SELECT record_id, lower(content_hash), document FROM old_sources
+			ON CONFLICT (record_id, content_hash) DO NOTHING
+		)
+		UPDATE records r SET content_hash = lower(m.content_hash)
+		FROM mixed m WHERE r.id = m.id`, versionID)
+	return err
 }
 
 // versionChecksum — record_count and version_checksum: sha256-hex over

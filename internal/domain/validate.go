@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 )
 
@@ -33,27 +34,28 @@ func ValidationError(format string, args ...any) *AppError {
 	return &AppError{Code: CodeValidation, Message: fmt.Sprintf(format, args...)}
 }
 
-// ConflictError — conflict (409): key already exists with different content.
-func ConflictError(conflicts []ConflictDetail) *AppError {
-	details := make([]string, 0, len(conflicts))
-	for _, c := range conflicts {
-		details = append(details, fmt.Sprintf("%s: stored %s, package %s", c.ExternalKey, c.ActualHash, c.ExpectedHash))
-	}
-	return &AppError{Code: CodeConflict, Message: "bulk upsert conflict", Details: details}
-}
-
-// ConflictDetail — description of one key conflict.
-type ConflictDetail struct {
-	ExternalKey  string
-	ExpectedHash string // hash from the package
-	ActualHash   string // hash of the existing record
-}
-
 // EmbeddingDimension — fixed vector dimension (schema: vector(384)).
 const EmbeddingDimension = 384
 
 // ValidSplits — allowed split values (schema CHECK constraint).
 var ValidSplits = map[string]bool{"train": true, "val": true, "test": true}
+
+// DatasetInput is the creation metadata shared by POST /datasets and datasets.json.
+type DatasetInput struct {
+	DatasetKey  string `json:"dataset_key"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	TaskType    string `json:"task_type"`
+	// Status is active (the default) or archived, independently of version status.
+	Status *string `json:"status,omitempty"`
+}
+
+func (d DatasetInput) InitialStatus() string {
+	if d.Status == nil {
+		return "active"
+	}
+	return *d.Status
+}
 
 // RecordInput — a record from the import JSONL stream (or HTTP package).
 type RecordInput struct {
@@ -78,10 +80,31 @@ type AnnotationInput struct {
 
 // EmbeddingInput — an embedding from the JSONL stream.
 type EmbeddingInput struct {
-	VersionKey     string    `json:"version_key"`
-	ExternalKey    string    `json:"external_key"`
-	EmbeddingModel string    `json:"embedding_model"`
-	Vector         []float64 `json:"vector"`
+	VersionKey     string `json:"version_key"`
+	ExternalKey    string `json:"external_key"`
+	EmbeddingModel string `json:"embedding_model"`
+	Vector         Vector `json:"vector"`
+}
+
+// Vector contains 384 numeric components rounded to pgvector's float32 precision.
+// Cosine search requires a finite, nonzero squared norm at this precision.
+type Vector []float64
+
+func (v *Vector) UnmarshalJSON(raw []byte) error {
+	var components []json.RawMessage
+	if err := json.Unmarshal(raw, &components); err != nil {
+		return err
+	}
+	values := make(Vector, len(components))
+	for i, component := range components {
+		value, err := strconv.ParseFloat(string(component), 32)
+		if err != nil {
+			return ValidationError("vector component %d must be a finite float32 number", i)
+		}
+		values[i] = value
+	}
+	*v = values
+	return nil
 }
 
 // ValidateRecord checks a record against the validation rules:
@@ -122,10 +145,13 @@ func ValidateRecord(r RecordInput, knownGroups map[string]string) error {
 	if !strings.EqualFold(want, r.ContentHash) {
 		return ValidationError("record %s: content_hash mismatch: declared %s, computed %s", r.ExternalKey, r.ContentHash, want)
 	}
-	if knownGroups != nil {
-		if sp, ok := knownGroups[r.GroupKey]; ok && sp != r.Split {
-			return ValidationError("record %s: group %q already has split %q, got %q (group_key must map to exactly one split)", r.ExternalKey, r.GroupKey, sp, r.Split)
-		}
+	return ValidateGroupSplit(r, knownGroups)
+}
+
+// ValidateGroupSplit checks a record against previously assigned groups in the dataset.
+func ValidateGroupSplit(r RecordInput, knownGroups map[string]string) error {
+	if sp, ok := knownGroups[r.GroupKey]; ok && sp != r.Split {
+		return ValidationError("record %s: group %q already has split %q, got %q (group_key must map to exactly one split)", r.ExternalKey, r.GroupKey, sp, r.Split)
 	}
 	return nil
 }
@@ -164,9 +190,7 @@ func ValidateAnnotation(a AnnotationInput) error {
 	return nil
 }
 
-// ValidateEmbedding checks an embedding: exactly 384 dimensions,
-// all components finite, zero vector rejected
-// (CHECK constraint ck_embeddings_dims and the finite-numbers requirement).
+// ValidateEmbedding checks that pgvector can compute a finite cosine score.
 func ValidateEmbedding(e EmbeddingInput) error {
 	if strings.TrimSpace(e.ExternalKey) == "" {
 		return ValidationError("embedding: external_key is required")
@@ -177,18 +201,17 @@ func ValidateEmbedding(e EmbeddingInput) error {
 	if len(e.Vector) != EmbeddingDimension {
 		return ValidationError("embedding %s: vector must have %d dimensions, got %d", e.ExternalKey, EmbeddingDimension, len(e.Vector))
 	}
-	var nonZero bool
-	for _, v := range e.Vector {
-		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return ValidationError("embedding %s: vector must contain only finite numbers", e.ExternalKey)
+	var squaredNorm float32
+	for i, v := range e.Vector {
+		x := float32(v)
+		if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+			return ValidationError("embedding %s: vector component %d must be a finite float32 number", e.ExternalKey, i)
 		}
-		if v != 0 {
-			nonZero = true
-			break
-		}
+		// pgvector's cosine operator accumulates the squared norm in float32.
+		squaredNorm += x * x
 	}
-	if !nonZero {
-		return ValidationError("embedding %s: zero vector is rejected", e.ExternalKey)
+	if squaredNorm == 0 || math.IsInf(float64(squaredNorm), 0) {
+		return ValidationError("embedding %s: cosine requires a nonzero, finite squared norm in float32", e.ExternalKey)
 	}
 	return nil
 }

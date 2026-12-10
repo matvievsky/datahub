@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,22 +18,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/spf13/cobra"
 
-	"github.com/matvievsky/datahub/internal/adapter/postgres"
 	"github.com/matvievsky/datahub/internal/application"
 	"github.com/matvievsky/datahub/internal/config"
 	"github.com/matvievsky/datahub/internal/domain"
 )
-
-// protectedBenchDBs — databases where `datahub bench` is FORBIDDEN: the
-// canonical dev DB and the test DB hold state that must not be modified,
-// while benchmarks write synthetic record packages.
-var protectedBenchDBs = map[string]bool{
-	"datahub":      true,
-	"datahub_test": true,
-	"postgres":     true,
-	"template0":    true,
-	"template1":    true,
-}
 
 const (
 	// benchANNQuery — unfiltered Top-K cosine search over the whole
@@ -89,10 +76,7 @@ type benchQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// benchCmd — performance benchmarks. They run against a
-// throwaway DB (make bench-setup creates datahub_bench and imports the
-// bench dataset); running against the canonical dev DB or the test DB is
-// forbidden (guardBenchDSN).
+// benchCmd runs benchmark sections and manages their disposable database.
 func benchCmd(cfg config.Config) *cobra.Command {
 	opts := benchOpts{
 		Queries: 50, TopK: 10, BulkSize: 10000, BulkIters: 25, BulkWarmup: 3,
@@ -100,12 +84,13 @@ func benchCmd(cfg config.Config) *cobra.Command {
 	}
 	cmd := &cobra.Command{
 		Use:   "bench",
+		Args:  cobra.NoArgs,
 		Short: "Performance benchmarks (bulk ingest, ANN recall, HNSW tuning) on a throwaway DB",
 		Long: `Performance benchmarks.
 
-Runs against a THROWAWAY database (make bench-setup creates datahub_bench
-and imports the 100k-record bench dataset); refuses to run against the
-canonical dev (datahub) or test (datahub_test) databases.
+Run "datahub bench setup" to create, mark, migrate and populate BENCH_DB.
+DATABASE_URL selects the separate working database. BENCH_DATABASE_URL can
+override the benchmark connection parameters.
 
 Sections (all of them by default, or pick one):
   ann    Top-K cosine ANN latency (p50/p95, cold+warm) + recall@10 vs exact brute force
@@ -139,6 +124,8 @@ index is not cached yet), the remaining passes as warm.`,
 		}
 	}
 	cmd.AddCommand(
+		benchSetupCmd(cfg),
+		benchDropCmd(cfg),
 		section("ann", "ANN latency + recall@10 vs exact search", "ann"),
 		section("hnsw", "ef_search sweep + filtered ANN behaviour", "hnsw"),
 		section("bulk", "bulk ingest latency (p50/p95)", "bulk"),
@@ -149,16 +136,12 @@ index is not cached yet), the remaining passes as warm.`,
 func runBenchSuite(cmd *cobra.Command, cfg config.Config, opts benchOpts, sections ...string) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Minute)
 	defer cancel()
-	if err := guardBenchDSN(cfg.DatabaseURL); err != nil {
-		return err
-	}
-	pool, err := postgres.NewPool(ctx, cfg.DatabaseURL)
-	if err != nil {
-		return fmt.Errorf("%w — hint: run `make bench-setup` to create and populate the bench database", err)
-	}
-	defer pool.Close()
+	return withBenchDatabase(ctx, cfg.DatabaseURL, benchRun, func(pool *pgxpool.Pool) error {
+		return benchSections(ctx, cmd.OutOrStdout(), pool, opts, sections)
+	})
+}
 
-	w := cmd.OutOrStdout()
+func benchSections(ctx context.Context, w io.Writer, pool *pgxpool.Pool, opts benchOpts, sections []string) error {
 	info, err := benchServerInfo(ctx, pool)
 	if err != nil {
 		return err
@@ -189,22 +172,6 @@ func runBenchSuite(cmd *cobra.Command, cfg config.Config, opts benchOpts, sectio
 		if err != nil {
 			return fmt.Errorf("%s: %w", section, err)
 		}
-	}
-	return nil
-}
-
-// guardBenchDSN forbids benchmarks against the canonical dev DB and the test DB.
-func guardBenchDSN(dsn string) error {
-	u, err := url.Parse(dsn)
-	if err != nil {
-		return fmt.Errorf("parse DSN: %w", err)
-	}
-	db := strings.TrimPrefix(u.Path, "/")
-	if db == "" {
-		db = u.User.Username()
-	}
-	if protectedBenchDBs[db] {
-		return fmt.Errorf("refusing to run benchmarks against protected database %q — use a throwaway one (make bench-setup creates datahub_bench)", db)
 	}
 	return nil
 }
@@ -575,21 +542,23 @@ func benchFilteredReport(ctx context.Context, w io.Writer, pool *pgxpool.Pool, c
 }
 
 func benchBulkSection(ctx context.Context, w io.Writer, pool *pgxpool.Pool, opts benchOpts) error {
-	var datasetID pgtype.UUID
-	if err := pool.QueryRow(ctx, "SELECT id FROM datasets ORDER BY created_at LIMIT 1").Scan(&datasetID); err != nil {
-		return fmt.Errorf("no dataset in bench database: %w", err)
+	if opts.BulkSize < 1 || opts.BulkIters < 1 || opts.BulkWarmup < 0 {
+		return errors.New("bulk size and iteration count must be positive, and warmup must be nonnegative")
 	}
-	var versionID pgtype.UUID
-	err := pool.QueryRow(ctx,
-		"SELECT id FROM dataset_versions WHERE dataset_id = $1 AND status = 'draft' ORDER BY version_number LIMIT 1",
-		datasetID).Scan(&versionID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = pool.QueryRow(ctx,
-			"INSERT INTO dataset_versions (dataset_id, version_key, version_number, status) VALUES ($1, 'bench', 99, 'draft') RETURNING id",
-			datasetID).Scan(&versionID)
-	}
+	// Each run owns a new draft so a repeat measures inserts, even when the
+	// previous run used exactly the same package keys.
+	var datasetID, versionID pgtype.UUID
+	err := pool.QueryRow(ctx, `
+		WITH run_dataset AS (
+			INSERT INTO datasets (dataset_key, name)
+			VALUES ('bulk-' || gen_random_uuid()::text, 'Bulk benchmark')
+			RETURNING id
+		)
+		INSERT INTO dataset_versions (dataset_id, version_key, version_number)
+		SELECT id, 'bench', 1 FROM run_dataset
+		RETURNING dataset_id, id`).Scan(&datasetID, &versionID)
 	if err != nil {
-		return err
+		return fmt.Errorf("create bulk benchmark draft: %w", err)
 	}
 
 	fmt.Fprintf(w, "\n== bulk ingest: %d records per package via application.RecordBulkUpsert (%d warmup + %d measured iterations) ==\n",
@@ -606,14 +575,13 @@ func benchBulkSection(ctx context.Context, w io.Writer, pool *pgxpool.Pool, opts
 		if err != nil {
 			return err
 		}
-		counts, conflict, err := application.RecordBulkUpsert(ctx, tx, datasetID, versionID, recs)
+		counts, err := application.RecordBulkUpsert(ctx, tx, datasetID, versionID, recs)
+		if err == nil && counts.Inserted != len(recs) {
+			err = fmt.Errorf("expected %d inserts, got %d (skipped %d)", len(recs), counts.Inserted, counts.Skipped)
+		}
 		if err != nil {
 			_ = tx.Rollback(ctx)
-			return err
-		}
-		if conflict != nil {
-			_ = tx.Rollback(ctx)
-			return fmt.Errorf("iteration %d: unexpected conflicts: %d", it, conflict.Counts.Conflicts)
+			return fmt.Errorf("iteration %d: %w", it, err)
 		}
 		if err := tx.Commit(ctx); err != nil {
 			_ = tx.Rollback(ctx)
@@ -634,7 +602,7 @@ func benchBulkSection(ctx context.Context, w io.Writer, pool *pgxpool.Pool, opts
 		opts.BulkSize, p50, p50/1000, p95, p95/1000, lo, hi, len(durations))
 	if len(warmup) > 0 {
 		w50, w95 := benchPercentiles(warmup)
-		fmt.Fprintf(w, "warmup (cold, discarded from percentiles): p50=%.1f ms, p95=%.1f ms\n", w50, w95)
+		fmt.Fprintf(w, "warmup (excluded from percentiles): p50=%.1f ms, p95=%.1f ms\n", w50, w95)
 	}
 	return nil
 }

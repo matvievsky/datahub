@@ -1,8 +1,9 @@
+//go:build !datahub_specgen
+
 // Package openapi holds the generated OpenAPI spec for the DataHub API.
 //
-// The spec is generated from Go code by the apispec analyzer (make spec);
-// openapi/openapi.yaml is not edited by hand — edits are overwritten on
-// regeneration. Curate only via openapi/apispec.yaml.
+// make spec runs apispec with openapi/apispec.yaml and restores literal chi
+// action suffixes before publishing the document.
 package openapi
 
 import _ "embed"
